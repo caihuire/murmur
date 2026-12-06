@@ -242,11 +242,11 @@ Create `src-tauri/tauri.conf.json`:
         "skipTaskbar": true,
         "resizable": false,
         "focus": false,
-        "visible": true
+        "visible": false
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"
     }
   }
 }
@@ -292,7 +292,9 @@ static CURRENT_LAYER_MODE: AtomicU8 = AtomicU8::new(LayerMode::Desktop as u8);
 mod win {
     use super::{LayerMode, CURRENT_LAYER_MODE};
     use std::sync::atomic::Ordering;
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Foundation::{
+        GetLastError, SetLastError, ERROR_SUCCESS, HWND, LPARAM, LRESULT, RECT, WPARAM,
+    };
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
     };
@@ -384,7 +386,14 @@ mod win {
                 | (WS_EX_TRANSPARENT.0 as isize)
                 | (WS_EX_TOOLWINDOW.0 as isize)
                 | (WS_EX_NOACTIVATE.0 as isize);
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
+            SetLastError(ERROR_SUCCESS);
+            let prev = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
+            if prev == 0 {
+                let err = GetLastError();
+                if err != ERROR_SUCCESS {
+                    return Err(format!("SetWindowLongPtrW failed with Win32 error {:?}", err));
+                }
+            }
             if !SetWindowSubclass(hwnd, Some(overlay_subclass_proc), SUBCLASS_ID, 0).as_bool() {
                 return Err("SetWindowSubclass failed".to_string());
             }
@@ -457,6 +466,9 @@ pub fn configure_overlay_window(window: &WebviewWindow, mode: LayerMode) -> Resu
         let hwnd = window.hwnd().map_err(|e| format!("hwnd error: {e}"))?;
         win::apply_overlay_styles(windows::Win32::Foundation::HWND(hwnd.0), mode)?;
     }
+    window
+        .show()
+        .map_err(|e| format!("show overlay window failed: {e}"))?;
     Ok(())
 }
 
@@ -625,6 +637,14 @@ pub fn run() {
 }
 ```
 
+- [ ] **Step 5b: Generate `src-tauri/icons/icon.png` and Windows `.ico` bundle icons**
+
+Generate a clean 256×256 bird silhouette PNG at `src-tauri/icons/icon.png` (via a short Node/Python script writing a valid RGBA PNG), then generate the full Tauri icon set (`icon.ico`, `32x32.png`, `128x128.png`, etc.):
+```powershell
+npx.cmd tauri icon src-tauri/icons/icon.png
+```
+Expected: `src-tauri/icons/icon.ico` and PNG icon variants created cleanly.
+
 - [ ] **Step 6: Verify production frontend build & run Phase 0 live Windows 11 gate**
 
 Run production frontend build first: `npm.cmd run build`
@@ -642,7 +662,7 @@ Verify on Windows 11:
 - [ ] **Step 7: Commit Phase 0 verified scaffold**
 
 ```powershell
-git add .gitignore package.json tsconfig.json vite.config.ts index.html settings.html src/ src-tauri/
+git add .gitignore package.json package-lock.json tsconfig.json vite.config.ts index.html settings.html src/ src-tauri/
 git commit -m "feat: scaffold Tauri v2 transparent click-through Windows overlay (Phase 0)"
 ```
 
@@ -844,8 +864,9 @@ git commit -m "feat: add WASAPI PCM decoder, anti-aliased decimator, and 2048-pt
 
 Key implementation details:
 - Dedicated OS thread initialized with `CoInitializeEx(None, COINIT_MULTITHREADED)`.
-- Registers an `IMMNotificationClient` COM implementation (`#[implement(IMMNotificationClient)]`) on `IMMDeviceEnumerator` whose `OnDefaultDeviceChanged(eRender, eConsole, _)` sets an `AtomicBool` `device_changed` flag to trigger immediate reconnect (< 500 ms).
-- Opens default render endpoint via `GetDefaultAudioEndpoint(eRender, eConsole)`, queries friendly device name from `IPropertyStore` (`PKEY_Device_FriendlyName`), activates `IAudioClient`, inspects `GetMixFormat()` (`wFormatTag`, `SubFormat`, `wBitsPerSample`, `wValidBitsPerSample`, `nChannels`, `nSamplesPerSec`), initializes with `AUDCLNT_SHAREMODE_SHARED | AUDCLNT_STREAMFLAGS_LOOPBACK`, and reads packets via `IAudioCaptureClient`.
+- Registers an `IMMNotificationClient` COM implementation (`#[implement(IMMNotificationClient)]`) on `IMMDeviceEnumerator` holding both an `AtomicBool` (`device_changed`) and a Win32 auto-reset event handle (`CreateEventW`, `device_change_event`). `OnDefaultDeviceChanged(eRender, eConsole, _)` sets `device_changed = true` **and** calls `SetEvent(device_change_event)` so the capture thread wakes up immediately even when the old device is completely silent.
+- Opens default render endpoint via `GetDefaultAudioEndpoint(eRender, eConsole)`, queries friendly device name from `IPropertyStore` (`PKEY_Device_FriendlyName`), activates `IAudioClient`, inspects `GetMixFormat()` (`wFormatTag`, `SubFormat`, `wBitsPerSample`, `wValidBitsPerSample`, `nChannels`, `nSamplesPerSec`), initializes with `AUDCLNT_SHAREMODE_SHARED | AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK` (attaching an `audio_ready_event`), and waits in the capture loop via `WaitForMultipleObjects(&[audio_ready_event, device_change_event], false, 20)` (instant wake on audio or device change, bounded 20 ms fallback for silence) while draining all available packets via `IAudioCaptureClient::GetBuffer`.
+- Stamps each emitted `AudioFrame` with a monotonic capture timestamp (debug/telemetry) so the overlay can log end-to-end `render - capture` latency on beat events.
 - On `AUDCLNT_E_DEVICE_INVALIDATED`, `device_changed == true`, or missing device:
   - Immediately emits `AudioFrame::zero_silent()` to `"audio-frame"` so the overlay never freezes on stale audio.
   - Emits updated `AudioStatus` to `"audio-status"`.
@@ -887,9 +908,10 @@ Tests to include:
 1. `SpatialHash3D`: inserts 200 birds in 3D, queries approximate nearest 7 (with `maxCandidates = 24`), verifies self is excluded, returned count ≤ 7, and distances are sorted/within neighborhood radius; also verifies high-density cluster (all 200 birds in one cell) inspects at most 24 candidates.
 2. `AttractorSystem`: verifies calm audio produces single drift, mid audio produces sweeping ribbon, high bass enables dual counter-vortex split.
 3. `FlockSimulation`:
-   - Steps 120 frames at **1,500 birds** across silent, calm, and `beat = 1.0` frames → all `pos`, `vel`, `bank` values are finite (no `NaN`/`Infinity`) and within speed/bounds limits; average step time < 4 ms.
-   - Steps 60 frames at **3,500 birds** (max) → all values finite; average step time < 10 ms.
+   - Steps 120 frames at **1,500 birds** across silent, calm, and `beat = 1.0` frames → all `pos`, `vel`, `bank` values are finite (no `NaN`/`Infinity`) and within speed/bounds limits.
+   - Steps 60 frames at **3,500 birds** (max) → all values finite and within speed/bounds limits.
    - Silence fade: when `audio.isSilent = true` and `silenceBehavior = 'fade'`, `visibilityAlpha` smoothly drops to `0.0` within ~2 s and recovers toward `1.0` when `isSilent = false`.
+4. Separate timing benchmark (`src/overlay/sim/__tests__/sim.bench.ts`, run via `npx.cmd vitest bench` on the target Windows 11 machine `Martin_HOME` — kept separate from deterministic unit tests): measures average step time at 1,500 birds (target < 4 ms/frame) and 3,500 birds (target < 10 ms/frame).
 
 - [ ] **Step 2: Run Vitest to verify failure**
 
@@ -953,10 +975,19 @@ Custom `ShaderMaterial` supporting both visual modes via `uVisualMode` uniform (
   - Enforces **500 ms stale-frame watchdog**: if `performance.now() - lastFrameTime > 500`, decays active `AudioFrame` to zero-energy silent state.
   - Halts `requestAnimationFrame` and calls `renderer.clear()` whenever `config.paused`, `isOccluded`, or `(config.silenceBehavior === 'fade' && sim.visibilityAlpha <= 0.001)`, dropping GPU usage to ~0%; resumes immediately on next non-silent audio frame or unpause.
 
-- [ ] **Step 4: Run TypeScript build & unit tests**
+- [ ] **Step 4: Run TypeScript build & unit tests as separately checked commands**
 
-Run: `npm.cmd run build; npm.cmd test`
-Expected: Clean TypeScript + Vite build and all Vitest tests PASS.
+Run:
+```powershell
+npm.cmd run build
+```
+Expected: Clean TypeScript + Vite build (`exit code 0`).
+
+Then run:
+```powershell
+npm.cmd test
+```
+Expected: All Vitest tests PASS (`exit code 0`).
 
 - [ ] **Step 5: Commit**
 
@@ -1007,14 +1038,14 @@ Expected: All Rust unit tests, all Vitest tests, and production frontend build P
 - [ ] **Step 4: Run end-to-end Windows 11 verification checklist**
 
 Launch via `npx.cmd tauri dev` (and test release build `npx.cmd tauri build`) and verify:
-1. Play Spotify / Apple Music / YouTube → realistic 3D starlings swoop in, bank, flap-and-glide, and react to bass, melody, and beat drops (< 60 ms latency feel).
+1. Play Spotify / Apple Music / YouTube → realistic 3D starlings swoop in, bank, flap-and-glide, and react to bass, melody, and beat drops; verify measured end-to-end pipeline latency from debug telemetry (`render - capture` on beat events) is **< 60 ms** on the target Windows 11 machine (`Martin_HOME`).
 2. Switch to Luminous mode in tray / Settings Popover → glowing frequency-colored 3D birds appear immediately.
 3. Click, double-click, and drag desktop icons under flying birds → 100% click-through; icon labels remain readable.
-4. Switch Windows default playback device (speakers ↔ headphones while both plugged in) → audio reconnects within < 500 ms and Settings Popover updates device name.
+4. Switch Windows default playback device (speakers ↔ headphones) **both while playing and while the old device is silent** → `device_change_event` wakes the capture thread and reconnects within < 500 ms, and Settings Popover updates the device name.
 5. Disable/unplug playback device → birds decay cleanly to silence (no frozen motion) and Settings shows `No Audio Device`.
 6. Pause music for 10 seconds → birds fade out and GPU drops to ~0%; resume playback → birds swoop back in.
 7. Open borderless fullscreen game/video and presentation in Desktop-level mode → pauses cleanly when covered and resumes on return to desktop.
-8. Check Task Manager at 1,500 birds (target 60 FPS, < 8% CPU, < 15% GPU, < 120 MB RAM) and 3,500 birds (≥ 50 FPS).
+8. Run `npx.cmd vitest bench` and check Task Manager on `Martin_HOME` at 1,500 birds (target 60 FPS, < 8% CPU, < 15% GPU, < 120 MB RAM) and 3,500 birds (≥ 50 FPS).
 
 - [ ] **Step 5: Commit final release-ready implementation**
 
