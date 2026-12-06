@@ -1,0 +1,249 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VisualMode {
+    Starlings,
+    Luminous,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LayerSetting {
+    Desktop,
+    Topmost,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StarlingTint {
+    Dark,
+    Light,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SilenceBehavior {
+    Fade,
+    Glide,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AppConfig {
+    pub paused: bool,
+    pub visual_mode: VisualMode,
+    pub layer_mode: LayerSetting,
+    pub starling_tint: StarlingTint,
+    pub opacity: f32,
+    pub flock_size: u32,
+    pub sensitivity: f32,
+    pub silence_behavior: SilenceBehavior,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            paused: false,
+            visual_mode: VisualMode::Starlings,
+            layer_mode: LayerSetting::Desktop,
+            starling_tint: StarlingTint::Dark,
+            opacity: 0.92,
+            flock_size: 1500,
+            sensitivity: 1.0,
+            silence_behavior: SilenceBehavior::Fade,
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn clamp(&mut self) {
+        self.opacity = if !self.opacity.is_finite() {
+            0.92
+        } else {
+            self.opacity.clamp(0.2, 1.0)
+        };
+        self.flock_size = self.flock_size.clamp(300, 3500);
+        self.sensitivity = if !self.sensitivity.is_finite() {
+            1.0
+        } else {
+            self.sensitivity.clamp(0.3, 2.5)
+        };
+    }
+
+    pub fn load() -> Self {
+        load()
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        save(self)
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        load_from(path)
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        save_to(path, self)
+    }
+}
+
+pub fn config_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("murmuration-visualizer").join("config.json"))
+}
+
+pub fn load_from(path: &Path) -> AppConfig {
+    let mut cfg = match fs::read_to_string(path) {
+        Ok(contents) => serde_json::from_str::<AppConfig>(&contents).unwrap_or_default(),
+        Err(_) => AppConfig::default(),
+    };
+    cfg.clamp();
+    cfg
+}
+
+pub fn save_to(path: &Path, cfg: &AppConfig) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create config directory {}: {e}", parent.display()))?;
+    }
+    let mut sanitized = cfg.clone();
+    sanitized.clamp();
+    let json = serde_json::to_string_pretty(&sanitized)
+        .map_err(|e| format!("failed to serialize config: {e}"))?;
+    fs::write(path, json)
+        .map_err(|e| format!("failed to write config file {}: {e}", path.display()))
+}
+
+pub fn load() -> AppConfig {
+    match config_path() {
+        Some(path) => load_from(&path),
+        None => AppConfig::default(),
+    }
+}
+
+pub fn save(cfg: &AppConfig) -> Result<(), String> {
+    let path = config_path()
+        .ok_or_else(|| "could not resolve user config directory".to_string())?;
+    save_to(&path, cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_matches_spec() {
+        let cfg = AppConfig::default();
+        assert!(!cfg.paused);
+        assert_eq!(cfg.visual_mode, VisualMode::Starlings);
+        assert_eq!(cfg.layer_mode, LayerSetting::Desktop);
+        assert_eq!(cfg.starling_tint, StarlingTint::Dark);
+        assert!((cfg.opacity - 0.92).abs() < 1e-6);
+        assert_eq!(cfg.flock_size, 1500);
+        assert!((cfg.sensitivity - 1.0).abs() < 1e-6);
+        assert_eq!(cfg.silence_behavior, SilenceBehavior::Fade);
+    }
+
+    #[test]
+    fn clamp_enforces_spec_bounds() {
+        let mut cfg = AppConfig {
+            opacity: 5.0,
+            flock_size: 99999,
+            sensitivity: -2.0,
+            ..Default::default()
+        };
+        cfg.clamp();
+        assert_eq!(cfg.opacity, 1.0);
+        assert_eq!(cfg.flock_size, 3500);
+        assert_eq!(cfg.sensitivity, 0.3);
+
+        let mut low = AppConfig {
+            opacity: 0.0,
+            flock_size: 10,
+            sensitivity: 10.0,
+            ..Default::default()
+        };
+        low.clamp();
+        assert_eq!(low.opacity, 0.2);
+        assert_eq!(low.flock_size, 300);
+        assert_eq!(low.sensitivity, 2.5);
+
+        let mut non_finite = AppConfig {
+            opacity: f32::NAN,
+            sensitivity: f32::INFINITY,
+            ..Default::default()
+        };
+        non_finite.clamp();
+        assert!((non_finite.opacity - 0.92).abs() < 1e-6);
+        assert!((non_finite.sensitivity - 1.0).abs() < 1e-6);
+
+        let mut neg_inf = AppConfig {
+            opacity: f32::NEG_INFINITY,
+            sensitivity: f32::NAN,
+            ..Default::default()
+        };
+        neg_inf.clamp();
+        assert!((neg_inf.opacity - 0.92).abs() < 1e-6);
+        assert!((neg_inf.sensitivity - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn json_round_trip_uses_camel_case() {
+        let cfg = AppConfig::default();
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains("\"visualMode\":\"starlings\""));
+        assert!(json.contains("\"layerMode\":\"desktop\""));
+        assert!(json.contains("\"starlingTint\":\"dark\""));
+        assert!(json.contains("\"flockSize\":1500"));
+        assert!(json.contains("\"silenceBehavior\":\"fade\""));
+        let decoded: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, cfg);
+    }
+
+    #[test]
+    fn load_save_temp_file_round_trip() {
+        let dir = std::env::temp_dir().join(format!(
+            "murmuration_config_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("nested").join("config.json");
+
+        // Missing file falls back to default
+        assert_eq!(load_from(&path), AppConfig::default());
+
+        // Save non-default config and reload
+        let cfg = AppConfig {
+            paused: true,
+            visual_mode: VisualMode::Luminous,
+            layer_mode: LayerSetting::Topmost,
+            starling_tint: StarlingTint::Light,
+            opacity: 0.55,
+            flock_size: 2400,
+            sensitivity: 1.75,
+            silence_behavior: SilenceBehavior::Glide,
+        };
+        save_to(&path, &cfg).expect("save_to should succeed");
+        let loaded = load_from(&path);
+        assert_eq!(loaded, cfg);
+
+        // Unclamped JSON on disk is clamped on load_from
+        fs::write(
+            &path,
+            r#"{"opacity": 9.9, "flockSize": 50, "sensitivity": 0.01}"#,
+        )
+        .unwrap();
+        let clamped = load_from(&path);
+        assert_eq!(clamped.opacity, 1.0);
+        assert_eq!(clamped.flock_size, 300);
+        assert_eq!(clamped.sensitivity, 0.3);
+
+        // Corrupt JSON falls back cleanly to default
+        fs::write(&path, "{not valid json!!!").unwrap();
+        assert_eq!(load_from(&path), AppConfig::default());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

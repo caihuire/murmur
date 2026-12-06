@@ -1,3 +1,4 @@
+pub mod config;
 pub mod window;
 
 use tauri::{
