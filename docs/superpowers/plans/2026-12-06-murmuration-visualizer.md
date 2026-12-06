@@ -745,6 +745,7 @@ export interface AudioFrame {
   energy: number;
   beat: number;
   isSilent: boolean;
+  captureEpochMs: number;
 }
 
 export interface AudioStatus {
@@ -865,12 +866,12 @@ git commit -m "feat: add WASAPI PCM decoder, anti-aliased decimator, and 2048-pt
 Key implementation details:
 - Dedicated OS thread initialized with `CoInitializeEx(None, COINIT_MULTITHREADED)`.
 - Registers an `IMMNotificationClient` COM implementation (`#[implement(IMMNotificationClient)]`) on `IMMDeviceEnumerator` holding both an `AtomicBool` (`device_changed`) and a Win32 auto-reset event handle (`CreateEventW`, `device_change_event`). `OnDefaultDeviceChanged(eRender, eConsole, _)` sets `device_changed = true` **and** calls `SetEvent(device_change_event)` so the capture thread wakes up immediately even when the old device is completely silent.
-- Opens default render endpoint via `GetDefaultAudioEndpoint(eRender, eConsole)`, queries friendly device name from `IPropertyStore` (`PKEY_Device_FriendlyName`), activates `IAudioClient`, inspects `GetMixFormat()` (`wFormatTag`, `SubFormat`, `wBitsPerSample`, `wValidBitsPerSample`, `nChannels`, `nSamplesPerSec`), initializes with `AUDCLNT_SHAREMODE_SHARED | AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK` (attaching an `audio_ready_event`), and waits in the capture loop via `WaitForMultipleObjects(&[audio_ready_event, device_change_event], false, 20)` (instant wake on audio or device change, bounded 20 ms fallback for silence) while draining all available packets via `IAudioCaptureClient::GetBuffer`.
-- Stamps each emitted `AudioFrame` with a monotonic capture timestamp (debug/telemetry) so the overlay can log end-to-end `render - capture` latency on beat events.
+- Opens default render endpoint via `GetDefaultAudioEndpoint(eRender, eConsole)`, queries friendly device name from `IPropertyStore` (`PKEY_Device_FriendlyName`), activates `IAudioClient`, inspects `GetMixFormat()` (`wFormatTag`, `SubFormat`, `wBitsPerSample`, `wValidBitsPerSample`, `nChannels`, `nSamplesPerSec`), calls `Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK, ...)` (separate `ShareMode` and OR-ed `StreamFlags` arguments, attaching an `audio_ready_event`), and waits in the capture loop via `WaitForMultipleObjects(&[audio_ready_event, device_change_event], false, 20)` (instant wake on audio or device change, bounded 20 ms fallback for silence) while draining all available packets via `IAudioCaptureClient::GetBuffer`.
+- Stamps each emitted `AudioFrame.capture_epoch_ms` with Unix epoch milliseconds (`SystemTime::now().duration_since(UNIX_EPOCH).as_secs_f64() * 1000.0`) right when the WASAPI packet is read from `GetBuffer`. In the overlay, beat-event telemetry computes `(performance.timeOrigin + performance.now()) - frame.captureEpochMs` right after `renderer.render()` so Rust and WebView2 share the exact same local Unix epoch clock origin.
 - On `AUDCLNT_E_DEVICE_INVALIDATED`, `device_changed == true`, or missing device:
   - Immediately emits `AudioFrame::zero_silent()` to `"audio-frame"` so the overlay never freezes on stale audio.
   - Emits updated `AudioStatus` to `"audio-status"`.
-  - If `device_changed`, reconnects immediately; on error/missing device, sleeps backoff (200 ms → 2 s) and retries.
+  - If `device_changed`, reconnects immediately; on error/missing device, waits via `WaitForSingleObject(device_change_event, backoff_ms)` (200 ms → 2 s backoff) so any default-device change interrupts the retry wait immediately instead of sleeping through it.
 - Emits `AudioFrame` at ~60 Hz on `"audio-frame"` and updates `AudioStatus` (`listening` vs `silent`) when silence state flips.
 
 - [ ] **Step 2: Wire `start_audio_thread` in `src-tauri/src/lib.rs` and verify build**
@@ -1038,10 +1039,10 @@ Expected: All Rust unit tests, all Vitest tests, and production frontend build P
 - [ ] **Step 4: Run end-to-end Windows 11 verification checklist**
 
 Launch via `npx.cmd tauri dev` (and test release build `npx.cmd tauri build`) and verify:
-1. Play Spotify / Apple Music / YouTube → realistic 3D starlings swoop in, bank, flap-and-glide, and react to bass, melody, and beat drops; verify measured end-to-end pipeline latency from debug telemetry (`render - capture` on beat events) is **< 60 ms** on the target Windows 11 machine (`Martin_HOME`).
+1. Play Spotify / Apple Music / YouTube → realistic 3D starlings swoop in, bank, flap-and-glide, and react to bass, melody, and beat drops; verify measured end-to-end pipeline latency from debug telemetry (`(performance.timeOrigin + performance.now()) - frame.captureEpochMs` on beat events) is **< 60 ms** on the target Windows 11 machine (`Martin_HOME`).
 2. Switch to Luminous mode in tray / Settings Popover → glowing frequency-colored 3D birds appear immediately.
 3. Click, double-click, and drag desktop icons under flying birds → 100% click-through; icon labels remain readable.
-4. Switch Windows default playback device (speakers ↔ headphones) **both while playing and while the old device is silent** → `device_change_event` wakes the capture thread and reconnects within < 500 ms, and Settings Popover updates the device name.
+4. Switch Windows default playback device (speakers ↔ headphones) **while playing, while the old device is silent, and while capture is in error/no-device retry backoff** → `device_change_event` interrupts the wait and reconnects within < 500 ms, and Settings Popover updates the device name.
 5. Disable/unplug playback device → birds decay cleanly to silence (no frozen motion) and Settings shows `No Audio Device`.
 6. Pause music for 10 seconds → birds fade out and GPU drops to ~0%; resume playback → birds swoop back in.
 7. Open borderless fullscreen game/video and presentation in Desktop-level mode → pauses cleanly when covered and resumes on return to desktop.

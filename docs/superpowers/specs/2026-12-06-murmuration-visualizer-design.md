@@ -93,12 +93,13 @@ The application is cleanly separated into a native Rust backend and a WebGL2 Typ
 ### `AudioFrame` (Rust → Overlay, 60 Hz)
 ```ts
 export interface AudioFrame {
-  bass: number;      // 0..1 normalized (30–250 Hz)
-  mid: number;       // 0..1 normalized (250–2000 Hz)
-  high: number;      // 0..1 normalized (2000–12000 Hz)
-  energy: number;    // 0..1 overall smoothed energy
-  beat: number;      // 0..1 decaying onset impulse (1.0 on beat hit)
-  isSilent: boolean; // true after RMS stays below -55 dBFS for 8 continuous seconds
+  bass: number;           // 0..1 normalized (30–250 Hz)
+  mid: number;            // 0..1 normalized (250–2000 Hz)
+  high: number;           // 0..1 normalized (2000–12000 Hz)
+  energy: number;         // 0..1 overall smoothed energy
+  beat: number;           // 0..1 decaying onset impulse (1.0 on beat hit)
+  isSilent: boolean;      // true after RMS stays below -55 dBFS for 8 continuous seconds
+  captureEpochMs: number; // Unix epoch ms when WASAPI packet was read (for render latency telemetry)
 }
 ```
 
