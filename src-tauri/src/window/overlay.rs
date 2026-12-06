@@ -1,0 +1,374 @@
+use std::sync::atomic::AtomicU8;
+use tauri::WebviewWindow;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LayerMode {
+    Desktop = 0,
+    Topmost = 1,
+}
+
+static CURRENT_LAYER_MODE: AtomicU8 = AtomicU8::new(LayerMode::Desktop as u8);
+
+#[cfg(windows)]
+mod win {
+    use super::{LayerMode, CURRENT_LAYER_MODE};
+    use std::sync::atomic::Ordering;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{
+        BOOL, GetLastError, SetLastError, ERROR_SUCCESS, HWND, LPARAM, LRESULT, RECT, WPARAM,
+    };
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    };
+    use windows::Win32::UI::Shell::{
+        DefSubclassProc, SHQueryUserNotificationState, SetWindowSubclass,
+        QUNS_RUNNING_D3D_FULL_SCREEN,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow, GetWindow,
+        GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, SetWindowLongPtrW,
+        SetWindowPos, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GW_HWNDPREV, HWND_BOTTOM,
+        HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_DISPLAYCHANGE,
+        WM_WINDOWPOSCHANGING, WS_CAPTION, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE,
+        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+    };
+
+    const SUBCLASS_ID: usize = 0x4D55_524D;
+
+    unsafe extern "system" fn enum_workerw_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let mut class_buf = [0u16; 64];
+        let len = GetClassNameW(hwnd, &mut class_buf) as usize;
+        if len > 0 && String::from_utf16_lossy(&class_buf[..len]) == "WorkerW" {
+            if let Ok(def_view) =
+                FindWindowExW(hwnd, HWND::default(), w!("SHELLDLL_DefView"), PCWSTR::null())
+            {
+                if !def_view.0.is_null() {
+                    let out = &mut *(lparam.0 as *mut Option<HWND>);
+                    *out = Some(hwnd);
+                    return BOOL(0);
+                }
+            }
+        }
+        BOOL(1)
+    }
+
+    pub fn find_desktop_host() -> Option<HWND> {
+        unsafe {
+            if let Ok(progman) = FindWindowW(w!("Progman"), PCWSTR::null()) {
+                if !progman.0.is_null() {
+                    if let Ok(def_view) = FindWindowExW(
+                        progman,
+                        HWND::default(),
+                        w!("SHELLDLL_DefView"),
+                        PCWSTR::null(),
+                    ) {
+                        if !def_view.0.is_null() {
+                            return Some(progman);
+                        }
+                    }
+                }
+            }
+
+            let mut workerw: Option<HWND> = None;
+            let _ = EnumWindows(
+                Some(enum_workerw_proc),
+                LPARAM(&mut workerw as *mut Option<HWND> as isize),
+            );
+            workerw
+        }
+    }
+
+    pub fn above_desktop_anchor(overlay_hwnd: HWND, host: HWND) -> Option<HWND> {
+        unsafe {
+            let Ok(prev) = GetWindow(host, GW_HWNDPREV) else {
+                return Some(HWND_TOP);
+            };
+            if prev.0.is_null() {
+                return Some(HWND_TOP);
+            }
+            if prev == overlay_hwnd {
+                return None;
+            }
+            let ex = GetWindowLongPtrW(prev, GWL_EXSTYLE);
+            if (ex & WS_EX_TOPMOST.0 as isize) != 0 {
+                Some(HWND_TOP)
+            } else {
+                Some(prev)
+            }
+        }
+    }
+
+    unsafe fn set_window_long_checked(hwnd: HWND, index: i32, value: isize) -> Result<(), String> {
+        SetLastError(ERROR_SUCCESS);
+        let prev = SetWindowLongPtrW(hwnd, windows::Win32::UI::WindowsAndMessaging::WINDOW_LONG_PTR_INDEX(index), value);
+        if prev == 0 {
+            let err = GetLastError();
+            if err != ERROR_SUCCESS {
+                return Err(format!("SetWindowLongPtrW({index}) failed with Win32 error {err:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    unsafe fn set_desktop_owner(hwnd: HWND, host: Option<HWND>) {
+        let owner = host.map_or(0, |h| h.0 as isize);
+        let _ = set_window_long_checked(hwnd, GWLP_HWNDPARENT.0, owner);
+    }
+
+    unsafe extern "system" fn overlay_subclass_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _uid: usize,
+        _ref_data: usize,
+    ) -> LRESULT {
+        if msg == WM_WINDOWPOSCHANGING {
+            let mode = CURRENT_LAYER_MODE.load(Ordering::Relaxed);
+            if mode == LayerMode::Desktop as u8 && lparam.0 != 0 {
+                let wp = &mut *(lparam.0 as *mut WINDOWPOS);
+                wp.flags |= SWP_NOACTIVATE;
+                if (wp.flags.0 & SWP_NOZORDER.0) == 0 && wp.hwndInsertAfter != HWND_NOTOPMOST {
+                    if let Some(host) = find_desktop_host() {
+                        match above_desktop_anchor(hwnd, host) {
+                            Some(anchor) => wp.hwndInsertAfter = anchor,
+                            None => wp.flags |= SWP_NOZORDER,
+                        }
+                    } else {
+                        wp.hwndInsertAfter = HWND_BOTTOM;
+                    }
+                }
+            }
+        } else if msg == WM_DISPLAYCHANGE {
+            let _ = resize_to_primary_monitor(hwnd, current_layer_mode(), false);
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
+
+    fn current_layer_mode() -> LayerMode {
+        if CURRENT_LAYER_MODE.load(Ordering::Relaxed) == LayerMode::Topmost as u8 {
+            LayerMode::Topmost
+        } else {
+            LayerMode::Desktop
+        }
+    }
+
+    pub fn primary_monitor_rect() -> RECT {
+        unsafe {
+            let pt = windows::Win32::Foundation::POINT { x: 0, y: 0 };
+            let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                mi.rcMonitor
+            } else {
+                RECT { left: 0, top: 0, right: 1920, bottom: 1080 }
+            }
+        }
+    }
+
+    pub fn resize_to_primary_monitor(
+        hwnd: HWND,
+        mode: LayerMode,
+        frame_changed: bool,
+    ) -> Result<(), String> {
+        let rc = primary_monitor_rect();
+        let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        if frame_changed {
+            flags |= SWP_FRAMECHANGED;
+        }
+        let insert_after = match mode {
+            LayerMode::Topmost => HWND_TOPMOST,
+            LayerMode::Desktop => {
+                if let Some(host) = find_desktop_host() {
+                    unsafe { set_desktop_owner(hwnd, Some(host)) };
+                    match above_desktop_anchor(hwnd, host) {
+                        Some(anchor) => anchor,
+                        None => {
+                            flags |= SWP_NOZORDER;
+                            HWND::default()
+                        }
+                    }
+                } else {
+                    HWND_BOTTOM
+                }
+            }
+        };
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                insert_after,
+                rc.left,
+                rc.top,
+                rc.right - rc.left,
+                rc.bottom - rc.top,
+                flags,
+            )
+            .map_err(|e| format!("SetWindowPos failed: {e}"))
+        }
+    }
+
+    pub fn apply_overlay_styles(hwnd: HWND, mode: LayerMode) -> Result<(), String> {
+        CURRENT_LAYER_MODE.store(mode as u8, Ordering::Relaxed);
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let desired_ex = (ex
+                & !((WS_EX_APPWINDOW.0 as isize) | (WS_EX_WINDOWEDGE.0 as isize)))
+                | (WS_EX_LAYERED.0 as isize)
+                | (WS_EX_TRANSPARENT.0 as isize)
+                | (WS_EX_TOOLWINDOW.0 as isize)
+                | (WS_EX_NOACTIVATE.0 as isize);
+            set_window_long_checked(hwnd, GWL_EXSTYLE.0, desired_ex)?;
+
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let desired_style = (style
+                & !((WS_CAPTION.0 as isize)
+                    | (WS_THICKFRAME.0 as isize)
+                    | (WS_MINIMIZEBOX.0 as isize)
+                    | (WS_MAXIMIZEBOX.0 as isize)
+                    | (WS_SYSMENU.0 as isize)))
+                | (WS_POPUP.0 as isize)
+                | (WS_VISIBLE.0 as isize)
+                | (WS_CLIPSIBLINGS.0 as isize);
+            set_window_long_checked(hwnd, GWL_STYLE.0, desired_style)?;
+
+            match mode {
+                LayerMode::Desktop => set_desktop_owner(hwnd, find_desktop_host()),
+                LayerMode::Topmost => set_desktop_owner(hwnd, None),
+            }
+
+            if !SetWindowSubclass(hwnd, Some(overlay_subclass_proc), SUBCLASS_ID, 0).as_bool() {
+                return Err("SetWindowSubclass failed".to_string());
+            }
+        }
+        resize_to_primary_monitor(hwnd, mode, true)
+    }
+
+    pub fn update_layer_mode(hwnd: HWND, mode: LayerMode) -> Result<(), String> {
+        let prev_mode = current_layer_mode();
+        CURRENT_LAYER_MODE.store(mode as u8, Ordering::Relaxed);
+        unsafe {
+            match mode {
+                LayerMode::Topmost => {
+                    set_desktop_owner(hwnd, None);
+                    SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    )
+                    .map_err(|e| format!("SetWindowPos topmost failed: {e}"))
+                }
+                LayerMode::Desktop => {
+                    if prev_mode == LayerMode::Topmost {
+                        SetWindowPos(
+                            hwnd,
+                            HWND_NOTOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        )
+                        .map_err(|e| format!("SetWindowPos clear topmost failed: {e}"))?;
+                    }
+                    let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                    let insert_after = if let Some(host) = find_desktop_host() {
+                        set_desktop_owner(hwnd, Some(host));
+                        match above_desktop_anchor(hwnd, host) {
+                            Some(anchor) => anchor,
+                            None => {
+                                flags |= SWP_NOZORDER;
+                                HWND::default()
+                            }
+                        }
+                    } else {
+                        set_desktop_owner(hwnd, None);
+                        HWND_BOTTOM
+                    };
+                    SetWindowPos(hwnd, insert_after, 0, 0, 0, 0, flags)
+                        .map_err(|e| format!("SetWindowPos desktop layer update failed: {e}"))
+                }
+            }
+        }
+    }
+
+    pub fn is_fullscreen_occluded(overlay_hwnd: isize) -> bool {
+        unsafe {
+            if let Ok(state) = SHQueryUserNotificationState() {
+                if state == QUNS_RUNNING_D3D_FULL_SCREEN {
+                    return true;
+                }
+            }
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() || fg.0 as isize == overlay_hwnd {
+                return false;
+            }
+            if !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+                return false;
+            }
+            let mut class_buf = [0u16; 64];
+            let len = GetClassNameW(fg, &mut class_buf) as usize;
+            let class_name = String::from_utf16_lossy(&class_buf[..len]);
+            if matches!(
+                class_name.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                return false;
+            }
+            let mut fg_rect = RECT::default();
+            if GetWindowRect(fg, &mut fg_rect).is_err() {
+                return false;
+            }
+            let mon = primary_monitor_rect();
+            fg_rect.left <= mon.left
+                && fg_rect.top <= mon.top
+                && fg_rect.right >= mon.right
+                && fg_rect.bottom >= mon.bottom
+        }
+    }
+}
+
+pub fn configure_overlay_window(window: &WebviewWindow, mode: LayerMode) -> Result<(), String> {
+    window
+        .set_ignore_cursor_events(true)
+        .map_err(|e| format!("set_ignore_cursor_events failed: {e}"))?;
+    window
+        .show()
+        .map_err(|e| format!("show overlay window failed: {e}"))?;
+    #[cfg(windows)]
+    {
+        let hwnd = window.hwnd().map_err(|e| format!("hwnd error: {e}"))?;
+        win::apply_overlay_styles(windows::Win32::Foundation::HWND(hwnd.0), mode)?;
+    }
+    Ok(())
+}
+
+pub fn set_layer_mode(window: &WebviewWindow, mode: LayerMode) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let hwnd = window.hwnd().map_err(|e| format!("hwnd error: {e}"))?;
+        win::update_layer_mode(windows::Win32::Foundation::HWND(hwnd.0), mode)?;
+    }
+    Ok(())
+}
+
+pub fn is_fullscreen_app_active(overlay_hwnd: isize) -> bool {
+    #[cfg(windows)]
+    {
+        win::is_fullscreen_occluded(overlay_hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = overlay_hwnd;
+        false
+    }
+}

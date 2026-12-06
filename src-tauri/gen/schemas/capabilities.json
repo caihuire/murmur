@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Default capabilities for overlay and settings windows","local":true,"windows":["overlay","settings"],"permissions":["core:default","core:event:default","core:window:default"]}}
