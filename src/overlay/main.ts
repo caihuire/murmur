@@ -1,46 +1,246 @@
-import * as THREE from 'three';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { type AppConfig, type AudioFrame, DEFAULT_CONFIG } from '../shared/types.ts';
+import { FlockSimulation } from './sim/flock.ts';
+import { MAX_BIRDS, MurmurationRenderer } from './render/renderer.ts';
 
-const canvas = document.getElementById('canvas') as HTMLCanvasElement;
-const renderer = new THREE.WebGLRenderer({
-  canvas,
-  alpha: true,
-  antialias: true,
-  premultipliedAlpha: true,
-});
-renderer.setClearColor(0x000000, 0);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.setSize(window.innerWidth, window.innerHeight, false);
+export interface MurmurationTelemetry {
+  lastBeatLatencyMs: number;
+  avgBeatLatencyMs: number;
+  maxBeatLatencyMs: number;
+  beatSamples: number;
+  fps: number;
+  isHalted: boolean;
+}
 
-const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
-camera.position.z = 120;
+declare global {
+  interface Window {
+    __MURMURATION_TELEMETRY__?: MurmurationTelemetry;
+  }
+}
 
-const count = 80;
-const geo = new THREE.ConeGeometry(0.9, 2.8, 4);
-geo.rotateZ(-Math.PI / 2);
-const mat = new THREE.MeshBasicMaterial({ color: 0x161822, transparent: true, opacity: 0.85 });
-const mesh = new THREE.InstancedMesh(geo, mat, count);
-scene.add(mesh);
+const STALE_FRAME_TIMEOUT_MS = 500;
+
+function makeSilentAudio(): AudioFrame {
+  return {
+    bass: 0,
+    mid: 0,
+    high: 0,
+    energy: 0,
+    beat: 0,
+    isSilent: true,
+    captureEpochMs: 0,
+  };
+}
+
+function clampConfig(cfg: AppConfig): AppConfig {
+  return {
+    paused: Boolean(cfg.paused),
+    visualMode: cfg.visualMode === 'luminous' ? 'luminous' : 'starlings',
+    layerMode: cfg.layerMode === 'topmost' ? 'topmost' : 'desktop',
+    starlingTint: cfg.starlingTint === 'light' ? 'light' : 'dark',
+    opacity: Number.isFinite(cfg.opacity) ? Math.min(1.0, Math.max(0.2, cfg.opacity)) : DEFAULT_CONFIG.opacity,
+    flockSize: Number.isFinite(cfg.flockSize)
+      ? Math.min(MAX_BIRDS, Math.max(300, Math.round(cfg.flockSize)))
+      : DEFAULT_CONFIG.flockSize,
+    sensitivity: Number.isFinite(cfg.sensitivity)
+      ? Math.min(2.5, Math.max(0.3, cfg.sensitivity))
+      : DEFAULT_CONFIG.sensitivity,
+    silenceBehavior: cfg.silenceBehavior === 'glide' ? 'glide' : 'fade',
+  };
+}
+
+const canvas = document.getElementById('canvas') as HTMLCanvasElement | null;
+if (!canvas) {
+  throw new Error('Overlay canvas element #canvas not found');
+}
+
+const renderer = new MurmurationRenderer(canvas);
+const sim = new FlockSimulation(MAX_BIRDS);
+
+let config: AppConfig = { ...DEFAULT_CONFIG };
+let isOccluded = false;
+let currentAudio: AudioFrame = makeSilentAudio();
+let lastFrameTime = performance.now();
+let lastLoopTime = 0;
+let rafId: number | null = null;
+
+// Latency & FPS telemetry
+const telemetry: MurmurationTelemetry = {
+  lastBeatLatencyMs: 0,
+  avgBeatLatencyMs: 0,
+  maxBeatLatencyMs: 0,
+  beatSamples: 0,
+  fps: 0,
+  isHalted: false,
+};
+window.__MURMURATION_TELEMETRY__ = telemetry;
+
+let totalBeatLatencyMs = 0;
+let lastMeasuredEpochMs = 0;
+let lastTelemetryLogTime = 0;
+let fpsFrameCount = 0;
+let fpsWindowStart = performance.now();
+
+function canRun(): boolean {
+  if (config.paused || isOccluded) {
+    return false;
+  }
+  if (config.silenceBehavior === 'fade' && currentAudio.isSilent && sim.visibilityAlpha <= 0.001) {
+    return false;
+  }
+  return true;
+}
+
+function haltRendering(): void {
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId);
+    rafId = null;
+  }
+  telemetry.isHalted = true;
+  telemetry.fps = 0;
+  renderer.clear();
+}
+
+function ensureLoopRunning(): void {
+  if (!canRun()) {
+    haltRendering();
+    return;
+  }
+  if (rafId === null) {
+    telemetry.isHalted = false;
+    lastLoopTime = performance.now();
+    fpsWindowStart = lastLoopTime;
+    fpsFrameCount = 0;
+    rafId = requestAnimationFrame(tick);
+  }
+}
+
+function applyConfig(next: AppConfig): void {
+  config = clampConfig(next);
+  sim.setCount(config.flockSize);
+  renderer.updateConfig(config);
+  if (canRun()) {
+    ensureLoopRunning();
+  } else {
+    haltRendering();
+  }
+}
+
+function tick(now: number): void {
+  rafId = null;
+
+  if (config.paused || isOccluded) {
+    haltRendering();
+    return;
+  }
+
+  const rawDt = lastLoopTime > 0 ? (now - lastLoopTime) / 1000 : 1 / 60;
+  lastLoopTime = now;
+  const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+  // 500 ms stale-frame watchdog: smoothly decay active audio to zero-energy silent state
+  if (now - lastFrameTime > STALE_FRAME_TIMEOUT_MS) {
+    const decay = Math.exp(-8.0 * dt);
+    currentAudio.bass = currentAudio.bass * decay < 0.001 ? 0 : currentAudio.bass * decay;
+    currentAudio.mid = currentAudio.mid * decay < 0.001 ? 0 : currentAudio.mid * decay;
+    currentAudio.high = currentAudio.high * decay < 0.001 ? 0 : currentAudio.high * decay;
+    currentAudio.energy = currentAudio.energy * decay < 0.001 ? 0 : currentAudio.energy * decay;
+    currentAudio.beat = currentAudio.beat * decay < 0.001 ? 0 : currentAudio.beat * decay;
+    currentAudio.isSilent = true;
+  }
+
+  sim.step(dt, currentAudio, config.sensitivity, config.silenceBehavior);
+
+  if (config.silenceBehavior === 'fade' && currentAudio.isSilent && sim.visibilityAlpha <= 0.001) {
+    haltRendering();
+    return;
+  }
+
+  renderer.render(sim, currentAudio);
+
+  // Beat end-to-end latency telemetry
+  if (
+    !currentAudio.isSilent &&
+    currentAudio.beat > 0.7 &&
+    currentAudio.captureEpochMs > 0 &&
+    currentAudio.captureEpochMs !== lastMeasuredEpochMs
+  ) {
+    lastMeasuredEpochMs = currentAudio.captureEpochMs;
+    const latencyMs = Math.max(0, performance.timeOrigin + performance.now() - currentAudio.captureEpochMs);
+    telemetry.lastBeatLatencyMs = latencyMs;
+    telemetry.beatSamples += 1;
+    totalBeatLatencyMs += latencyMs;
+    telemetry.avgBeatLatencyMs = totalBeatLatencyMs / telemetry.beatSamples;
+    if (latencyMs > telemetry.maxBeatLatencyMs) {
+      telemetry.maxBeatLatencyMs = latencyMs;
+    }
+    if (now - lastTelemetryLogTime > 3000) {
+      lastTelemetryLogTime = now;
+      console.debug(
+        `[murmuration] beat latency: ${latencyMs.toFixed(1)} ms (avg ${telemetry.avgBeatLatencyMs.toFixed(1)} ms)`,
+      );
+    }
+  }
+
+  fpsFrameCount += 1;
+  const fpsElapsed = now - fpsWindowStart;
+  if (fpsElapsed >= 1000) {
+    telemetry.fps = (fpsFrameCount * 1000) / fpsElapsed;
+    fpsFrameCount = 0;
+    fpsWindowStart = now;
+  }
+
+  rafId = requestAnimationFrame(tick);
+}
 
 window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  renderer.resize(window.innerWidth, window.innerHeight);
 });
 
-const dummy = new THREE.Object3D();
-let t = 0;
-function loop() {
-  t += 0.02;
-  for (let i = 0; i < count; i++) {
-    const a = t + i * 0.11;
-    dummy.position.set(Math.sin(a * 0.9) * 52, Math.sin(a * 1.8) * 24, Math.cos(a * 0.7) * 20);
-    dummy.rotation.set(0, 0, Math.cos(a * 0.9) * 0.5);
-    dummy.updateMatrix();
-    mesh.setMatrixAt(i, dummy.matrix);
+window.addEventListener('beforeunload', () => {
+  haltRendering();
+  renderer.dispose();
+});
+
+async function init(): Promise<void> {
+  try {
+    const initial = await invoke<AppConfig>('get_config');
+    applyConfig(initial);
+  } catch {
+    applyConfig(DEFAULT_CONFIG);
   }
-  mesh.instanceMatrix.needsUpdate = true;
-  renderer.render(scene, camera);
-  requestAnimationFrame(loop);
+
+  try {
+    await listen<AudioFrame>('audio-frame', (event) => {
+      const payload = event.payload;
+      if (!payload) return;
+      currentAudio = { ...payload };
+      lastFrameTime = performance.now();
+      if (!currentAudio.isSilent) {
+        ensureLoopRunning();
+      }
+    });
+
+    await listen<AppConfig>('config-changed', (event) => {
+      if (event.payload) {
+        applyConfig(event.payload);
+      }
+    });
+
+    await listen<boolean>('occlusion-changed', (event) => {
+      isOccluded = Boolean(event.payload);
+      if (isOccluded) {
+        haltRendering();
+      } else {
+        ensureLoopRunning();
+      }
+    });
+  } catch {
+    // Non-Tauri browser preview fallback
+  }
+
+  ensureLoopRunning();
 }
-loop();
+
+void init();
