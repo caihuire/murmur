@@ -310,4 +310,48 @@ describe('FlockSimulation', () => {
     sim.step(1 / 60, nanAudio, 1.0, 'fade');
     assertFiniteAndBounded(sim);
   });
+
+  it('smoothly shrinks and swells active flock size based on musical mood when dynamicFlockSize is enabled', () => {
+    const sim = new FlockSimulation(3500);
+    sim.setCount(1500);
+    const dt = 1 / 60;
+
+    // 1. Calm, warm ambient mood -> flock smoothly thins down well below maxCap (toward ~28% floor)
+    const calmMood = makeAudio({
+      bass: 0.08,
+      mid: 0.08,
+      high: 0.04,
+      energy: 0.08,
+      arousal: 0.05,
+      valence: 0.2,
+    });
+    for (let f = 0; f < 420; f++) {
+      sim.step(dt, calmMood, 1.0, 'fade', true);
+    }
+    const calmCount = sim.count;
+    expect(calmCount).toBeLessThan(800);
+    expect(calmCount).toBeGreaterThanOrEqual(400);
+    assertFiniteAndBounded(sim);
+
+    // 2. High-arousal bright chorus -> flock smoothly grows back near maxCap with fading-in birds
+    const intenseMood = makeAudio({
+      bass: 0.9,
+      mid: 0.85,
+      high: 0.8,
+      energy: 0.92,
+      beat: 0.9,
+      arousal: 0.96,
+      valence: 0.9,
+    });
+    for (let f = 0; f < 360; f++) {
+      sim.step(dt, intenseMood, 1.0, 'fade', true);
+    }
+    expect(sim.count).toBeGreaterThan(1250);
+    expect(sim.count).toBeLessThanOrEqual(1500);
+    assertFiniteAndBounded(sim);
+
+    // 3. Disabling dynamicFlockSize restores fixed maxCap
+    sim.step(dt, calmMood, 1.0, 'fade', false);
+    expect(sim.count).toBe(1500);
+  });
 });

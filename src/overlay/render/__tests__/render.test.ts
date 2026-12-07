@@ -133,6 +133,8 @@ describe('createMurmurationMaterial', () => {
       'uMid',
       'uHigh',
       'uBeat',
+      'uArousal',
+      'uValence',
       'uTime',
     ];
     for (const key of requiredUniforms) {
@@ -144,6 +146,7 @@ describe('createMurmurationMaterial', () => {
     expect(mat.vertexShader).toContain('aWingChord');
     expect(mat.vertexShader).toContain('aFlapPhase');
     expect(mat.vertexShader).toContain('aGlideBlend');
+    expect(mat.vertexShader).toContain('aBirdAlpha');
     expect(mat.vertexShader).toContain('0.85');
     expect(mat.fragmentShader).toContain('uVisualMode');
     expect(mat.fragmentShader).toContain('uTint');

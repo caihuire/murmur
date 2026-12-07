@@ -20,8 +20,16 @@ pub struct AudioFrame {
     pub high: f32,
     pub energy: f32,
     pub beat: f32,
+    #[serde(default)]
+    pub arousal: f32,
+    #[serde(default = "default_valence")]
+    pub valence: f32,
     pub is_silent: bool,
     pub capture_epoch_ms: f64,
+}
+
+fn default_valence() -> f32 {
+    0.5
 }
 
 impl AudioFrame {
@@ -32,6 +40,8 @@ impl AudioFrame {
             high: 0.0,
             energy: 0.0,
             beat: 0.0,
+            arousal: 0.0,
+            valence: 0.5,
             is_silent: true,
             capture_epoch_ms,
         }
@@ -66,6 +76,9 @@ pub struct AudioAnalyzer {
     agc_peak: f32,
     energy_smooth: f32,
     beat_value: f32,
+    beat_rate_smooth: f32,
+    arousal_smooth: f32,
+    valence_smooth: f32,
     flux_mean: f32,
     cooldown_samples: usize,
     silence_samples: u64,
@@ -119,6 +132,9 @@ impl AudioAnalyzer {
             agc_peak: AGC_FLOOR,
             energy_smooth: 0.0,
             beat_value: 0.0,
+            beat_rate_smooth: 0.0,
+            arousal_smooth: 0.0,
+            valence_smooth: 0.5,
             flux_mean: 0.0,
             cooldown_samples: 0,
             silence_samples: 0,
@@ -230,19 +246,63 @@ impl AudioAnalyzer {
 
         let norm_flux = flux / denom;
         let flux_threshold = self.flux_mean * 1.5 + 0.35;
+        let mut beat_triggered = false;
         if self.cooldown_samples == 0
             && rms >= SILENCE_RMS_THRESHOLD
             && norm_flux > flux_threshold
         {
             self.beat_value = 1.0;
+            beat_triggered = true;
             self.cooldown_samples =
                 (BEAT_COOLDOWN_SECS * (self.sample_rate as f64)).round() as usize;
         }
         self.flux_mean = self.flux_mean * 0.88 + norm_flux * 0.12;
 
+        // Mood analysis (arousal: calm <-> intense, valence: warm/dark <-> bright/uplifting)
+        // Rolling beat density (beats/sec, 3.0 bps -> 1.0)
+        let beat_decay = (-dt_secs / 3.0).exp();
+        self.beat_rate_smooth = self.beat_rate_smooth * beat_decay
+            + if beat_triggered { 1.0 / 3.0 } else { 0.0 };
+        let beat_density = (self.beat_rate_smooth / 3.0).clamp(0.0, 1.0);
+        let flux_level = (norm_flux / 2.5).clamp(0.0, 1.0);
+
+        // Spectral centroid across active bins (150 Hz -> 0.0, 5000 Hz -> 1.0 on log scale)
+        let bin_hz = (self.sample_rate as f32) / (FFT_SIZE as f32);
+        let mut weighted_freq_sum = 0.0f32;
+        let mut mag_sum = 0.0f32;
+        for k in self.bass_bins.0..self.high_bins.1 {
+            let m = self.mag_buf[k];
+            weighted_freq_sum += (k as f32) * bin_hz * m;
+            mag_sum += m;
+        }
+        let centroid_norm = if mag_sum > 1e-6 {
+            let centroid_hz = (weighted_freq_sum / mag_sum).clamp(150.0, 5000.0);
+            ((centroid_hz / 150.0).ln() / (5000.0f32 / 150.0).ln()).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let band_brightness =
+            ((mid * 0.45 + high * 0.90) / (bass + mid + high + 0.15)).clamp(0.0, 1.0);
+        let valence_target = (0.60 * centroid_norm + 0.40 * band_brightness).clamp(0.0, 1.0);
+
+        let arousal_target =
+            (0.55 * self.energy_smooth + 0.30 * beat_density + 0.15 * flux_level).clamp(0.0, 1.0);
+        let arousal_tau = if arousal_target > self.arousal_smooth {
+            2.0
+        } else {
+            4.5
+        };
+        let arousal_alpha = 1.0 - (-dt_secs / arousal_tau).exp();
+        self.arousal_smooth += arousal_alpha * (arousal_target - self.arousal_smooth);
+
+        let valence_alpha = 1.0 - (-dt_secs / 3.0).exp();
+        self.valence_smooth += valence_alpha * (valence_target - self.valence_smooth);
+
         if self.is_silent {
             self.energy_smooth = 0.0;
             self.beat_value = 0.0;
+            self.arousal_smooth *= (-dt_secs / 2.0).exp();
+            self.valence_smooth += (0.5 - self.valence_smooth) * valence_alpha;
             AudioFrame::zero_silent(capture_epoch_ms)
         } else {
             AudioFrame {
@@ -251,6 +311,8 @@ impl AudioAnalyzer {
                 high,
                 energy: self.energy_smooth.clamp(0.0, 1.0),
                 beat: self.beat_value.clamp(0.0, 1.0),
+                arousal: self.arousal_smooth.clamp(0.0, 1.0),
+                valence: self.valence_smooth.clamp(0.0, 1.0),
                 is_silent: false,
                 capture_epoch_ms,
             }
@@ -495,5 +557,43 @@ mod tests {
         let mut an_4k = AudioAnalyzer::new(4000);
         let frames = an_4k.push_samples(&vec![0.1f32; 2048]);
         assert!(!frames.is_empty());
+    }
+
+    #[test]
+    fn analyzer_mood_distinguishes_calm_warm_from_energetic_bright() {
+        let rate = 48_000u32;
+
+        // Calm, warm, low-frequency drone (120 Hz, no beats, low steady level)
+        let mut an_calm = AudioAnalyzer::new(rate);
+        let warm = sine_wave(120.0, rate, 4.0, 0.02);
+        let calm_frames = an_calm.push_samples(&warm);
+        let calm_last = calm_frames.last().expect("calm frames");
+
+        // Energetic, bright, rhythmic signal (3.5 kHz + 4 Hz beat impulses)
+        let mut an_bright = AudioAnalyzer::new(rate);
+        let mut bright = sine_wave(3500.0, rate, 4.0, 0.6);
+        let step = (rate as usize) / 4;
+        for pulse_start in (0..bright.len()).step_by(step) {
+            for j in 0..48 {
+                if pulse_start + j < bright.len() {
+                    bright[pulse_start + j] = (bright[pulse_start + j] + 0.35).clamp(-1.0, 1.0);
+                }
+            }
+        }
+        let bright_frames = an_bright.push_samples(&bright);
+        let bright_last = bright_frames.last().expect("bright frames");
+
+        assert!(
+            bright_last.arousal > calm_last.arousal + 0.12,
+            "expected higher arousal for energetic rhythmic audio: bright={}, calm={}",
+            bright_last.arousal,
+            calm_last.arousal
+        );
+        assert!(
+            bright_last.valence > calm_last.valence + 0.35,
+            "expected higher valence/brightness for 3.5kHz vs 120Hz: bright={}, calm={}",
+            bright_last.valence,
+            calm_last.valence
+        );
     }
 }

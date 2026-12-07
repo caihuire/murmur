@@ -421,11 +421,23 @@
 
         <label class="slider-row" for="flock-slider">
           <span class="slider-head">
-            <span class="control-label">Flock Size</span>
+            <span id="flock-label" class="control-label">Max Flock Size</span>
             <span id="flock-value" class="slider-value">1,500</span>
           </span>
           <input id="flock-slider" type="range" min="300" max="3500" step="50" value="1500" />
         </label>
+
+        <div class="inline-row">
+          <span class="control-label">Flock Sizing</span>
+          <div class="segmented" role="group" aria-label="Flock Sizing">
+            <button type="button" class="seg-btn" data-config-key="dynamicFlockSize" data-value="true" aria-pressed="true">
+              Mood
+            </button>
+            <button type="button" class="seg-btn" data-config-key="dynamicFlockSize" data-value="false" aria-pressed="false">
+              Fixed
+            </button>
+          </div>
+        </div>
 
         <label class="slider-row" for="sensitivity-slider">
           <span class="slider-head">

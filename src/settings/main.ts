@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { type AppConfig, type AudioStatus, DEFAULT_CONFIG } from '../shared/types.ts';
 
-type SegmentedKey = 'visualMode' | 'starlingTint' | 'silenceBehavior' | 'layerMode';
+type SegmentedKey = 'visualMode' | 'starlingTint' | 'dynamicFlockSize' | 'silenceBehavior' | 'layerMode';
 
 const SLIDER_DEBOUNCE_MS = 50;
 
@@ -31,6 +31,7 @@ const starlingTintRow = getEl<HTMLDivElement>('starling-tint-row');
 const opacitySlider = getEl<HTMLInputElement>('opacity-slider');
 const opacityValue = getEl<HTMLSpanElement>('opacity-value');
 
+const flockLabel = getEl<HTMLSpanElement>('flock-label');
 const flockSlider = getEl<HTMLInputElement>('flock-slider');
 const flockValue = getEl<HTMLSpanElement>('flock-value');
 
@@ -68,6 +69,10 @@ function clampConfig(cfg: Partial<AppConfig>): AppConfig {
     starlingTint: cfg.starlingTint === 'light' ? 'light' : 'dark',
     opacity,
     flockSize,
+    dynamicFlockSize:
+      typeof cfg.dynamicFlockSize === 'boolean'
+        ? cfg.dynamicFlockSize
+        : DEFAULT_CONFIG.dynamicFlockSize,
     sensitivity,
     silenceBehavior: cfg.silenceBehavior === 'glide' ? 'glide' : 'fade',
   };
@@ -95,7 +100,7 @@ function renderConfig(cfg: AppConfig): void {
     const val = btn.dataset.value;
     if (!key || !val) continue;
 
-    const isSelected = cfg[key] === val;
+    const isSelected = String(cfg[key]) === val;
     btn.setAttribute('aria-pressed', String(isSelected));
 
     if (key === 'starlingTint') {
@@ -108,6 +113,7 @@ function renderConfig(cfg: AppConfig): void {
   opacityValue.textContent = `${Math.round(cfg.opacity * 100)}%`;
   setSliderFill(opacitySlider, cfg.opacity, 0.2, 1.0);
 
+  flockLabel.textContent = cfg.dynamicFlockSize ? 'Max Flock Size' : 'Flock Size';
   flockSlider.value = String(cfg.flockSize);
   flockValue.textContent = cfg.flockSize.toLocaleString('en-US');
   setSliderFill(flockSlider, cfg.flockSize, 300, 3500);
@@ -210,9 +216,10 @@ for (const btn of segButtons) {
     const key = btn.dataset.configKey as SegmentedKey | undefined;
     const val = btn.dataset.value;
     if (!key || !val || btn.disabled) return;
-    if (currentConfig[key] === val) return;
+    if (String(currentConfig[key]) === val) return;
 
-    commitConfig({ ...currentConfig, [key]: val } as AppConfig, true);
+    const parsedVal = key === 'dynamicFlockSize' ? val === 'true' : val;
+    commitConfig({ ...currentConfig, [key]: parsedVal } as AppConfig, true);
   });
 }
 

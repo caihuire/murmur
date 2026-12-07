@@ -37,6 +37,8 @@ export class AttractorSystem {
   private smoothEnergy = 0;
   private smoothBass = 0;
   private smoothMid = 0;
+  private smoothArousal = 0;
+  private smoothValence = 0.5;
 
   private driftWeight = 1;
   private ribbonWeight = 0;
@@ -68,15 +70,30 @@ export class AttractorSystem {
     const rawE = audio.isSilent ? 0 : clamp01(clamp01(audio.energy) * sens);
     const rawB = audio.isSilent ? 0 : clamp01(clamp01(audio.bass) * sens);
     const rawM = audio.isSilent ? 0 : clamp01(clamp01(audio.mid) * sens);
+    const rawA = audio.isSilent
+      ? 0
+      : clamp01((audio.arousal !== undefined ? clamp01(audio.arousal) : clamp01(audio.energy)) * sens);
+    const rawV = audio.isSilent
+      ? 0.5
+      : audio.valence !== undefined && Number.isFinite(audio.valence)
+        ? clamp01(audio.valence)
+        : 0.5;
 
     const envAlpha = 1 - Math.exp(-4.5 * h);
     this.smoothEnergy += (rawE - this.smoothEnergy) * envAlpha;
     this.smoothBass += (rawB - this.smoothBass) * envAlpha;
     this.smoothMid += (rawM - this.smoothMid) * envAlpha;
+    const moodAlpha = 1 - Math.exp(-2.0 * h);
+    this.smoothArousal += (rawA - this.smoothArousal) * moodAlpha;
+    this.smoothValence += (rawV - this.smoothValence) * moodAlpha;
 
     // Regime scores:
     // 1. High bass / energetic chorus -> dual counter-orbiting vortex split
-    const rawVortex = smoothstep(0.38, 0.80, this.smoothBass * 0.65 + this.smoothEnergy * 0.35);
+    const rawVortex = smoothstep(
+      0.38,
+      0.80,
+      this.smoothBass * 0.55 + this.smoothEnergy * 0.25 + this.smoothArousal * 0.20,
+    );
     // 2. Mid-dominant flow -> sweeping 3D figure-8 ribbon
     const rawRibbon =
       smoothstep(0.24, 0.68, this.smoothMid * 0.7 + this.smoothEnergy * 0.3) *
@@ -94,28 +111,32 @@ export class AttractorSystem {
     this.ribbonWeight += (targetRibbon - this.ribbonWeight) * blendAlpha;
     this.vortexSplitWeight += (targetVortex - this.vortexSplitWeight) * blendAlpha;
 
-    // Advance trajectory phase smoothly with energy & mid tempo
-    this.phase += h * (0.45 + 0.7 * this.smoothEnergy + 0.35 * this.smoothMid);
+    // Advance trajectory phase smoothly with energy, mid tempo, and arousal
+    this.phase += h * (0.42 + 0.55 * this.smoothEnergy + 0.30 * this.smoothMid + 0.25 * this.smoothArousal);
     const p = this.phase;
 
+    // Mood-based vertical lift & horizontal breadth (warm/melancholic -> lower/intimate; bright/uplifting -> soaring/wide)
+    const moodLiftY = (this.smoothValence - 0.5) * 10.0;
+    const breadthScale = 0.88 + 0.24 * this.smoothValence;
+
     // 1. Wide orbital drift
-    const dx = Math.sin(p * 0.55) * 42;
-    const dy = Math.sin(p * 0.37) * 14;
+    const dx = Math.sin(p * 0.55) * 42 * breadthScale;
+    const dy = Math.sin(p * 0.37) * 14 + moodLiftY;
     const dz = Math.cos(p * 0.55) * 24;
 
     // 2. Sweeping 3D figure-8 ribbon
-    const rx = Math.sin(p * 0.95) * 58;
-    const ry = Math.sin(p * 1.9) * 23 + Math.cos(p * 0.65) * 5;
+    const rx = Math.sin(p * 0.95) * 58 * breadthScale;
+    const ry = Math.sin(p * 1.9) * 23 + Math.cos(p * 0.65) * 5 + moodLiftY;
     const rz = Math.cos(p * 0.95) * 26;
 
     // 3. Tight dual counter-orbiting vortices (periodically splitting and merging)
     const splitOsc = 0.55 + 0.45 * Math.sin(p * 0.5);
     const v1x = -28 * splitOsc + Math.cos(p * 1.55) * 17;
-    const v1y = Math.sin(p * 1.15) * 13;
+    const v1y = Math.sin(p * 1.15) * 13 + moodLiftY * 0.6;
     const v1z = Math.sin(p * 1.55) * 17;
 
     const v2x = 28 * splitOsc + Math.cos(-p * 1.55 + Math.PI) * 17;
-    const v2y = Math.sin(-p * 1.15 + 0.7) * 13;
+    const v2y = Math.sin(-p * 1.15 + 0.7) * 13 + moodLiftY * 0.6;
     const v2z = Math.sin(-p * 1.55 + Math.PI) * 17;
 
     const wd = this.driftWeight;

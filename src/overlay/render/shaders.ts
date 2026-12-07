@@ -10,6 +10,8 @@ export interface MurmurationUniforms {
   uMid: THREE.IUniform<number>;
   uHigh: THREE.IUniform<number>;
   uBeat: THREE.IUniform<number>;
+  uArousal: THREE.IUniform<number>;
+  uValence: THREE.IUniform<number>;
   uTime: THREE.IUniform<number>;
 }
 
@@ -20,6 +22,7 @@ attribute float aWingChord;
 
 attribute float aFlapPhase;
 attribute float aGlideBlend;
+attribute float aBirdAlpha;
 attribute float aBandIndex;
 attribute float aSeed;
 
@@ -31,6 +34,7 @@ varying vec3 vViewDir;
 varying float vWingSpan;
 varying float vBandIndex;
 varying float vSeed;
+varying float vBirdAlpha;
 
 void main() {
   vec3 pos = position;
@@ -85,6 +89,7 @@ void main() {
   vWingSpan = aWingSpan;
   vBandIndex = aBandIndex;
   vSeed = aSeed;
+  vBirdAlpha = clamp(aBirdAlpha, 0.0, 1.0);
 
   gl_Position = projectionMatrix * viewMatrix * worldPos;
 }
@@ -99,6 +104,8 @@ uniform float uBass;
 uniform float uMid;
 uniform float uHigh;
 uniform float uBeat;
+uniform float uArousal;
+uniform float uValence;
 uniform float uTime;
 
 varying vec3 vWorldNormal;
@@ -106,6 +113,7 @@ varying vec3 vViewDir;
 varying float vWingSpan;
 varying float vBandIndex;
 varying float vSeed;
+varying float vBirdAlpha;
 
 void main() {
   vec3 N = normalize(vWorldNormal);
@@ -114,7 +122,7 @@ void main() {
   }
   vec3 V = normalize(vViewDir);
 
-  float alphaBase = clamp(uOpacity * uVisibility, 0.0, 1.0);
+  float alphaBase = clamp(uOpacity * uVisibility * vBirdAlpha, 0.0, 1.0);
   if (alphaBase <= 0.001) {
     discard;
   }
@@ -171,10 +179,16 @@ void main() {
       / (0.45 + uBass + uMid + uHigh);
     vec3 baseHue = mix(bandColor, globalShift, 0.28 + 0.12 * sin(uTime * 0.8 + vSeed * 6.2831));
 
+    // Mood-tinted Luminous palette: warm/melancholic -> deeper indigo-violet; bright/uplifting -> radiant cyan-gold
+    vec3 moodWarm = vec3(0.42, 0.26, 0.88);
+    vec3 moodBright = vec3(0.32, 0.94, 0.86);
+    vec3 moodTint = mix(moodWarm, moodBright, clamp(uValence, 0.0, 1.0));
+    baseHue = mix(baseHue, moodTint, 0.18);
+
     // Fresnel rim emissive glow + wingtip shimmer + beat pulse
     float rimGlow = pow(max(1.0 - ndotv, 0.0001), 1.85);
     float tipAccent = smoothstep(0.35, 1.0, vWingSpan) * 0.28;
-    float beatBoost = 1.0 + 0.45 * clamp(uBeat, 0.0, 1.0);
+    float beatBoost = 1.0 + 0.45 * clamp(uBeat, 0.0, 1.0) + 0.15 * clamp(uArousal, 0.0, 1.0);
 
     vec3 coreColor = baseHue * 0.48;
     vec3 rimColor = mix(baseHue, vec3(1.0), 0.32) * (0.95 + tipAccent) * beatBoost;
@@ -196,6 +210,8 @@ export function createMurmurationMaterial(): THREE.ShaderMaterial {
     uMid: { value: 0.0 },
     uHigh: { value: 0.0 },
     uBeat: { value: 0.0 },
+    uArousal: { value: 0.0 },
+    uValence: { value: 0.5 },
     uTime: { value: 0.0 },
   };
 

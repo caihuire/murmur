@@ -117,11 +117,13 @@ export class MurmurationRenderer {
 
   private readonly flapArray: Float32Array;
   private readonly glideArray: Float32Array;
+  private readonly birdAlphaArray: Float32Array;
   private readonly bandArray: Float32Array;
   private readonly seedArray: Float32Array;
 
   private readonly flapAttr: THREE.InstancedBufferAttribute;
   private readonly glideAttr: THREE.InstancedBufferAttribute;
+  private readonly birdAlphaAttr: THREE.InstancedBufferAttribute;
   private readonly bandAttr: THREE.InstancedBufferAttribute;
   private readonly seedAttr: THREE.InstancedBufferAttribute;
 
@@ -155,6 +157,7 @@ export class MurmurationRenderer {
 
     this.flapArray = new Float32Array(MAX_BIRDS);
     this.glideArray = new Float32Array(MAX_BIRDS);
+    this.birdAlphaArray = new Float32Array(MAX_BIRDS).fill(1.0);
     this.bandArray = new Float32Array(MAX_BIRDS);
     this.seedArray = new Float32Array(MAX_BIRDS);
 
@@ -162,11 +165,14 @@ export class MurmurationRenderer {
     this.flapAttr.setUsage(THREE.DynamicDrawUsage);
     this.glideAttr = new THREE.InstancedBufferAttribute(this.glideArray, 1);
     this.glideAttr.setUsage(THREE.DynamicDrawUsage);
+    this.birdAlphaAttr = new THREE.InstancedBufferAttribute(this.birdAlphaArray, 1);
+    this.birdAlphaAttr.setUsage(THREE.DynamicDrawUsage);
     this.bandAttr = new THREE.InstancedBufferAttribute(this.bandArray, 1);
     this.seedAttr = new THREE.InstancedBufferAttribute(this.seedArray, 1);
 
     this.geometry.setAttribute('aFlapPhase', this.flapAttr);
     this.geometry.setAttribute('aGlideBlend', this.glideAttr);
+    this.geometry.setAttribute('aBirdAlpha', this.birdAlphaAttr);
     this.geometry.setAttribute('aBandIndex', this.bandAttr);
     this.geometry.setAttribute('aSeed', this.seedAttr);
 
@@ -221,11 +227,14 @@ export class MurmurationRenderer {
 
     const srcFlap = sim.flapPhase;
     const srcGlide = sim.glideBlend;
+    const srcAlpha = sim.birdAlpha;
     const dstFlap = this.flapArray;
     const dstGlide = this.glideArray;
+    const dstAlpha = this.birdAlphaArray;
     for (let i = 0; i < activeCount; i++) {
       dstFlap[i] = srcFlap[i];
       dstGlide[i] = srcGlide[i];
+      dstAlpha[i] = srcAlpha[i];
     }
 
     this.mesh.instanceMatrix.clearUpdateRanges();
@@ -240,12 +249,18 @@ export class MurmurationRenderer {
     this.glideAttr.addUpdateRange(0, activeCount);
     this.glideAttr.needsUpdate = true;
 
+    this.birdAlphaAttr.clearUpdateRanges();
+    this.birdAlphaAttr.addUpdateRange(0, activeCount);
+    this.birdAlphaAttr.needsUpdate = true;
+
     this.elapsedSec += 1 / 60;
     this.uniforms.uVisibility.value = Math.min(1.0, Math.max(0.0, sim.visibilityAlpha));
     this.uniforms.uBass.value = audio.isSilent ? 0.0 : audio.bass;
     this.uniforms.uMid.value = audio.isSilent ? 0.0 : audio.mid;
     this.uniforms.uHigh.value = audio.isSilent ? 0.0 : audio.high;
     this.uniforms.uBeat.value = audio.isSilent ? 0.0 : audio.beat;
+    this.uniforms.uArousal.value = audio.isSilent ? 0.0 : (audio.arousal ?? audio.energy);
+    this.uniforms.uValence.value = audio.isSilent ? 0.5 : (audio.valence ?? 0.5);
     this.uniforms.uTime.value = this.elapsedSec;
 
     this.renderer.render(this.scene, this.camera);

@@ -28,6 +28,8 @@ function makeSilentAudio(): AudioFrame {
     high: 0,
     energy: 0,
     beat: 0,
+    arousal: 0,
+    valence: 0.5,
     isSilent: true,
     captureEpochMs: 0,
   };
@@ -43,6 +45,10 @@ function clampConfig(cfg: AppConfig): AppConfig {
     flockSize: Number.isFinite(cfg.flockSize)
       ? Math.min(MAX_BIRDS, Math.max(300, Math.round(cfg.flockSize)))
       : DEFAULT_CONFIG.flockSize,
+    dynamicFlockSize:
+      typeof cfg.dynamicFlockSize === 'boolean'
+        ? cfg.dynamicFlockSize
+        : DEFAULT_CONFIG.dynamicFlockSize,
     sensitivity: Number.isFinite(cfg.sensitivity)
       ? Math.min(2.5, Math.max(0.3, cfg.sensitivity))
       : DEFAULT_CONFIG.sensitivity,
@@ -147,10 +153,14 @@ function tick(now: number): void {
     currentAudio.high = currentAudio.high * decay < 0.001 ? 0 : currentAudio.high * decay;
     currentAudio.energy = currentAudio.energy * decay < 0.001 ? 0 : currentAudio.energy * decay;
     currentAudio.beat = currentAudio.beat * decay < 0.001 ? 0 : currentAudio.beat * decay;
+    const prevArousal = currentAudio.arousal ?? 0;
+    currentAudio.arousal = prevArousal * decay < 0.001 ? 0 : prevArousal * decay;
+    const prevValence = currentAudio.valence ?? 0.5;
+    currentAudio.valence = prevValence + (0.5 - prevValence) * (1 - decay);
     currentAudio.isSilent = true;
   }
 
-  sim.step(dt, currentAudio, config.sensitivity, config.silenceBehavior);
+  sim.step(dt, currentAudio, config.sensitivity, config.silenceBehavior, config.dynamicFlockSize);
 
   if (config.silenceBehavior === 'fade' && currentAudio.isSilent && sim.visibilityAlpha <= 0.001) {
     haltRendering();

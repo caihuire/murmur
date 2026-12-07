@@ -26,7 +26,9 @@ function clampFinite(v: number, min: number, max: number, fallback = 0): number 
 
 export class FlockSimulation {
   public readonly maxBirds: number;
+  public maxCap: number;
   public count: number;
+  public targetCount: number;
   public visibilityAlpha = 1.0;
 
   // Structure-of-Arrays typed buffers consumed by the GPU renderer
@@ -35,6 +37,7 @@ export class FlockSimulation {
   public readonly bank: Float32Array;
   public readonly flapPhase: Float32Array;
   public readonly glideBlend: Float32Array;
+  public readonly birdAlpha: Float32Array;
   public readonly bandIndex: Float32Array;
   public readonly seed: Float32Array;
 
@@ -49,16 +52,21 @@ export class FlockSimulation {
   private simTime = 0;
   private beatCooldown = 0;
   private waveSign = 1;
+  private smoothedTargetCount: number;
 
   constructor(maxBirds = 3500) {
     this.maxBirds = Math.max(1, Math.floor(maxBirds));
-    this.count = Math.min(1500, this.maxBirds);
+    this.maxCap = Math.min(1500, this.maxBirds);
+    this.count = this.maxCap;
+    this.targetCount = this.maxCap;
+    this.smoothedTargetCount = this.maxCap;
 
     this.pos = new Float32Array(this.maxBirds * 3);
     this.vel = new Float32Array(this.maxBirds * 3);
     this.bank = new Float32Array(this.maxBirds);
     this.flapPhase = new Float32Array(this.maxBirds);
     this.glideBlend = new Float32Array(this.maxBirds);
+    this.birdAlpha = new Float32Array(this.maxBirds);
     this.bandIndex = new Float32Array(this.maxBirds);
     this.seed = new Float32Array(this.maxBirds);
 
@@ -104,6 +112,7 @@ export class FlockSimulation {
       this.bank[i] = 0;
       this.flapPhase[i] = nextRand() * TWO_PI;
       this.glideBlend[i] = 0.2;
+      this.birdAlpha[i] = i < this.count ? 1.0 : 0.0;
       this.bandIndex[i] = i % 3;
       this.seed[i] = nextRand();
     }
@@ -111,7 +120,39 @@ export class FlockSimulation {
 
   public setCount(n: number): void {
     if (!Number.isFinite(n)) return;
-    this.count = Math.min(this.maxBirds, Math.max(1, Math.round(n)));
+    const clamped = Math.min(this.maxBirds, Math.max(1, Math.round(n)));
+    const prevCount = this.count;
+    this.maxCap = clamped;
+    this.targetCount = clamped;
+    this.smoothedTargetCount = Math.min(clamped, Math.max(1, this.smoothedTargetCount));
+    if (clamped > prevCount) {
+      for (let i = prevCount; i < clamped; i++) {
+        this.birdAlpha[i] = 1.0;
+      }
+    }
+    this.count = clamped;
+  }
+
+  private respawnBirdAtEdge(i: number, targetX: number, targetY: number, targetZ: number): void {
+    const i3 = i * 3;
+    const s = this.seed[i];
+    const angle = s * TWO_PI + this.simTime * 0.37;
+    const sideX = Math.cos(angle) * (BOUND_X * 0.92);
+    const sideY = (Math.sin(s * 17.3 + this.simTime * 0.23) * 0.65 + 0.1) * (BOUND_Y * 0.82);
+    const sideZ = Math.sin(angle) * (BOUND_Z * 0.85);
+    this.pos[i3] = sideX;
+    this.pos[i3 + 1] = sideY;
+    this.pos[i3 + 2] = sideZ;
+
+    const dx = targetX - sideX;
+    const dy = targetY - sideY;
+    const dz = targetZ - sideZ;
+    const len = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1.0;
+    const speed = 18.0 + s * 6.0;
+    this.vel[i3] = (dx / len) * speed;
+    this.vel[i3 + 1] = (dy / len) * speed;
+    this.vel[i3 + 2] = (dz / len) * speed;
+    this.bank[i] = 0;
   }
 
   public step(
@@ -119,6 +160,7 @@ export class FlockSimulation {
     audio: AudioFrame,
     sensitivity: number,
     silenceBehavior: 'fade' | 'glide',
+    dynamicFlockSize = false,
   ): void {
     if (!Number.isFinite(dt) || dt <= 0) return;
     const h = Math.min(dt, 0.05);
@@ -143,6 +185,74 @@ export class FlockSimulation {
     const effHigh = audio.isSilent ? 0 : clampFinite(clampFinite(audio.high, 0, 1, 0) * sens, 0, 1.5, 0);
     const effEnergy = audio.isSilent ? 0 : clampFinite(clampFinite(audio.energy, 0, 1, 0) * sens, 0, 1.5, 0);
     const effBeat = audio.isSilent ? 0 : clampFinite(audio.beat, 0, 1, 0);
+    const effArousal = audio.isSilent
+      ? 0
+      : clampFinite(
+          clampFinite(audio.arousal !== undefined ? audio.arousal : audio.energy, 0, 1, 0) *
+            (0.65 + 0.35 * sens),
+          0,
+          1.0,
+          0,
+        );
+    const effValence = audio.isSilent
+      ? 0.5
+      : clampFinite(audio.valence !== undefined ? audio.valence : 0.5, 0, 1, 0.5);
+
+    // Mood-reactive dynamic flock sizing (smoothly scales between 28% floor and maxCap)
+    const birdAlpha = this.birdAlpha;
+    const cap = this.maxCap;
+    if (dynamicFlockSize) {
+      const minFlock = Math.min(cap, Math.max(120, Math.round(cap * 0.28)));
+      const moodFactor = clampFinite(
+        effArousal * 0.72 + effValence * 0.16 + Math.min(1.0, effEnergy) * 0.12,
+        0,
+        1,
+        0,
+      );
+      const desired = minFlock + (cap - minFlock) * moodFactor;
+      const countTau = desired > this.smoothedTargetCount ? 1.6 : 2.8;
+      const countAlpha = 1 - Math.exp(-h / countTau);
+      this.smoothedTargetCount += (desired - this.smoothedTargetCount) * countAlpha;
+      const target = Math.min(cap, Math.max(minFlock, Math.round(this.smoothedTargetCount)));
+      this.targetCount = target;
+
+      if (target > this.count) {
+        for (let i = this.count; i < target; i++) {
+          if (birdAlpha[i] <= 0.002) {
+            this.respawnBirdAtEdge(i, att.primary.x, att.primary.y, att.primary.z);
+          }
+        }
+        this.count = target;
+      }
+
+      const fadeInStep = h * 0.72;
+      const fadeOutStep = h * 0.56;
+      for (let i = 0; i < this.count; i++) {
+        if (i < target) {
+          if (birdAlpha[i] < 1.0) {
+            birdAlpha[i] = Math.min(1.0, birdAlpha[i] + fadeInStep);
+          }
+        } else {
+          birdAlpha[i] = Math.max(0.0, birdAlpha[i] - fadeOutStep);
+        }
+      }
+
+      while (this.count > target && birdAlpha[this.count - 1] <= 0.002) {
+        this.count -= 1;
+      }
+    } else {
+      this.targetCount = cap;
+      this.smoothedTargetCount = cap;
+      if (this.count !== cap) {
+        this.count = cap;
+      }
+      const restoreStep = h * 1.4;
+      for (let i = 0; i < cap; i++) {
+        if (birdAlpha[i] < 1.0) {
+          birdAlpha[i] = Math.min(1.0, birdAlpha[i] + restoreStep);
+        }
+      }
+    }
 
     const n = this.count;
     const pos = this.pos;
@@ -219,20 +329,22 @@ export class FlockSimulation {
       }
     }
 
-    // 3. Audio-modulated flight parameters
+    // 3. Audio- and mood-modulated flight parameters
     const sepWeight = 2.1 + 0.35 * effBass;
     const alignWeight = 1.2 + 1.1 * effMid;
     const cohWeight = 0.55 + 1.05 * effBass + 0.45 * effEnergy;
+    const moodSpeedDelta = (effArousal - 0.35) * 3.5 + (effValence - 0.5) * 2.0;
     const cruiseSpeed =
       audio.isSilent && silenceBehavior === 'glide'
         ? 13.5
-        : 16.5 + 9.5 * effMid + 4.5 * effEnergy;
+        : Math.max(12.0, 16.5 + 9.5 * effMid + 4.5 * effEnergy + moodSpeedDelta);
 
     const turbAmp = 1.6 + 6.5 * effHigh + 3.0 * effEnergy;
     const baseFlapFreq =
       audio.isSilent && silenceBehavior === 'glide'
         ? 5.8
-        : 8.0 + 8.5 * effHigh + 4.0 * effEnergy;
+        : 7.5 + 8.5 * effHigh + 3.5 * effEnergy + 2.0 * effArousal;
+    const moodGlideBias = (1.0 - effArousal) * 0.18 + (0.5 - effValence) * 0.14;
 
     const p1 = att.primary;
     const p2 = att.secondary;
@@ -388,9 +500,11 @@ export class FlockSimulation {
       if (z > BOUND_Z * 0.78) bndFz = -(z - BOUND_Z * 0.78) * 1.4;
       else if (z < -BOUND_Z * 0.78) bndFz = -(z + BOUND_Z * 0.78) * 1.4;
 
-      // Silence fade-out fly-off bias
+      // Silence fade-out fly-off bias & dynamic peel-off bias for exiting birds
       if (audio.isSilent && silenceBehavior === 'fade') {
         bndFy += 8.0;
+      } else if (dynamicFlockSize && i >= this.targetCount) {
+        bndFy += 6.5;
       }
 
       const accX = sepX * sepWeight * 16.0 + aliX * alignWeight + cohX * cohWeight * 0.5 + attFx + waveFx + turbX + bndFx;
@@ -452,7 +566,7 @@ export class FlockSimulation {
       const rhythm = 0.5 + 0.5 * Math.sin(simTime * 1.15 + s * TWO_PI);
       const silenceGlideBias = audio.isSilent && silenceBehavior === 'glide' ? 0.45 : 0.0;
       const targetGlide = clampFinite(
-        rhythm * 0.48 + climbBias + bankBias + silenceGlideBias - effHigh * 0.25,
+        rhythm * 0.48 + climbBias + bankBias + silenceGlideBias + moodGlideBias - effHigh * 0.25,
         0.0,
         1.0,
         0.2,
