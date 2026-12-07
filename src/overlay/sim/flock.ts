@@ -12,9 +12,9 @@ export type { FormationLabel };
 // Zero Three.js or DOM dependencies; zero per-frame heap allocations.
 
 const TWO_PI = Math.PI * 2;
-const BOUND_X = 85.0;
-const BOUND_Y = 44.0;
-const BOUND_Z = 48.0;
+const BOUND_X = 104.0;
+const BOUND_Y = 54.0;
+const BOUND_Z = 50.0;
 const HARD_BOUND_X = 125.0;
 const HARD_BOUND_Y = 72.0;
 const HARD_BOUND_Z = 78.0;
