@@ -2,9 +2,465 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Murmuration Settings</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg-surface: rgba(24, 26, 33, 0.94);
+        --bg-card: rgba(255, 255, 255, 0.055);
+        --bg-card-hover: rgba(255, 255, 255, 0.09);
+        --border-subtle: rgba(255, 255, 255, 0.11);
+        --border-inner: rgba(255, 255, 255, 0.07);
+        --text-primary: rgba(245, 247, 250, 0.95);
+        --text-secondary: rgba(214, 222, 235, 0.68);
+        --text-muted: rgba(214, 222, 235, 0.45);
+        --accent: #60a5fa;
+        --accent-strong: #3b82f6;
+        --accent-bg: rgba(96, 165, 250, 0.2);
+        --accent-border: rgba(96, 165, 250, 0.48);
+        --status-green: #34d399;
+        --status-amber: #fbbf24;
+        --status-red: #f87171;
+        --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: transparent;
+        font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+        font-size: 12px;
+        line-height: 1.3;
+        color: var(--text-primary);
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .popover {
+        width: 100%;
+        height: 100%;
+        padding: 11px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        border-radius: 10px;
+        background:
+          radial-gradient(circle at 18% 0%, rgba(96, 165, 250, 0.11), transparent 58%),
+          var(--bg-surface);
+        backdrop-filter: blur(22px) saturate(140%);
+        -webkit-backdrop-filter: blur(22px) saturate(140%);
+        border: 1px solid var(--border-subtle);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+      }
+
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 28px;
+        flex-shrink: 0;
+      }
+
+      .title-wrap {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+
+      .title-mark {
+        width: 8px;
+        height: 8px;
+        border-radius: 999px;
+        background: linear-gradient(135deg, #93c5fd, #60a5fa);
+        box-shadow: 0 0 8px rgba(96, 165, 250, 0.55);
+      }
+
+      .title {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        color: var(--text-primary);
+      }
+
+      .pause-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 26px;
+        padding: 0 10px;
+        border-radius: 6px;
+        border: 1px solid var(--border-subtle);
+        background: var(--bg-card);
+        color: var(--text-primary);
+        font-family: inherit;
+        font-size: 11.5px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
+      }
+
+      .pause-btn:hover {
+        background: var(--bg-card-hover);
+      }
+
+      .pause-btn[aria-pressed="true"] {
+        background: var(--accent-bg);
+        border-color: var(--accent-border);
+        color: #dbeafe;
+      }
+
+      .pause-btn svg {
+        width: 11px;
+        height: 11px;
+        fill: currentColor;
+        flex-shrink: 0;
+      }
+
+      .status-badge {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 30px;
+        padding: 6px 10px;
+        border-radius: 7px;
+        background: rgba(0, 0, 0, 0.24);
+        border: 1px solid var(--border-inner);
+        flex-shrink: 0;
+      }
+
+      .status-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        flex-shrink: 0;
+        background: var(--status-amber);
+        transition: background 180ms var(--ease), box-shadow 180ms var(--ease);
+      }
+
+      .status-badge[data-state="listening"] .status-dot {
+        background: var(--status-green);
+        box-shadow: 0 0 7px rgba(52, 211, 153, 0.65);
+      }
+
+      .status-badge[data-state="silent"] .status-dot {
+        background: var(--status-amber);
+        box-shadow: 0 0 6px rgba(251, 191, 36, 0.4);
+      }
+
+      .status-badge[data-state="no_device"] .status-dot,
+      .status-badge[data-state="error"] .status-dot {
+        background: var(--status-red);
+        box-shadow: 0 0 6px rgba(248, 113, 113, 0.5);
+      }
+
+      .status-text-wrap {
+        min-width: 0;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+      }
+
+      .status-label {
+        font-size: 11.5px;
+        font-weight: 500;
+        color: var(--text-primary);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .status-detail {
+        display: none;
+        font-size: 10.5px;
+        color: var(--text-muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .status-detail.is-visible {
+        display: block;
+      }
+
+      .divider {
+        height: 1px;
+        background: rgba(255, 255, 255, 0.07);
+        margin: 1px 0;
+        flex-shrink: 0;
+      }
+
+      .controls {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        flex: 1;
+        min-height: 0;
+      }
+
+      .inline-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        height: 28px;
+        flex-shrink: 0;
+        transition: opacity 150ms var(--ease);
+      }
+
+      .inline-row.is-disabled {
+        opacity: 0.42;
+      }
+
+      .stack-row {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        flex-shrink: 0;
+      }
+
+      .control-label {
+        font-size: 11.5px;
+        font-weight: 500;
+        color: var(--text-secondary);
+        white-space: nowrap;
+      }
+
+      .segmented {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 2px;
+        padding: 2px;
+        height: 28px;
+        border-radius: 6px;
+        background: rgba(0, 0, 0, 0.28);
+        border: 1px solid var(--border-inner);
+      }
+
+      .inline-row .segmented {
+        width: 158px;
+        flex-shrink: 0;
+      }
+
+      .seg-btn {
+        border: 1px solid transparent;
+        border-radius: 4px;
+        background: transparent;
+        color: var(--text-secondary);
+        font-family: inherit;
+        font-size: 11.5px;
+        font-weight: 500;
+        padding: 0 6px;
+        cursor: pointer;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        transition: background 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
+      }
+
+      .seg-btn:hover:not(:disabled) {
+        color: var(--text-primary);
+        background: rgba(255, 255, 255, 0.05);
+      }
+
+      .seg-btn[aria-pressed="true"] {
+        background: rgba(255, 255, 255, 0.12);
+        border-color: rgba(255, 255, 255, 0.14);
+        color: var(--text-primary);
+      }
+
+      .seg-btn:disabled {
+        cursor: default;
+      }
+
+      .slider-row {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        height: 35px;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+
+      .slider-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+      }
+
+      .slider-value {
+        font-size: 11.5px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        color: var(--text-primary);
+      }
+
+      input[type="range"] {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 100%;
+        height: 16px;
+        margin: 0;
+        background: transparent;
+        cursor: pointer;
+      }
+
+      input[type="range"]::-webkit-slider-runnable-track {
+        height: 4px;
+        border-radius: 999px;
+        background: linear-gradient(
+          to right,
+          var(--accent) 0%,
+          var(--accent) var(--pct, 50%),
+          rgba(255, 255, 255, 0.15) var(--pct, 50%),
+          rgba(255, 255, 255, 0.15) 100%
+        );
+      }
+
+      input[type="range"]::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 14px;
+        height: 14px;
+        margin-top: -5px;
+        border-radius: 999px;
+        background: var(--accent-strong);
+        border: 3px solid #f8fafc;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+        transition: transform 120ms var(--ease), background 120ms var(--ease);
+      }
+
+      input[type="range"]:hover::-webkit-slider-thumb {
+        transform: scale(1.08);
+        background: var(--accent);
+      }
+
+      input[type="range"]:active::-webkit-slider-thumb {
+        transform: scale(0.96);
+      }
+
+      button:focus-visible,
+      input[type="range"]:focus-visible {
+        outline: 2px solid rgba(96, 165, 250, 0.75);
+        outline-offset: 1px;
+      }
+    </style>
   </head>
   <body>
-    <p>Settings placeholder</p>
+    <main class="popover" aria-label="Murmuration Settings">
+      <header class="header">
+        <div class="title-wrap">
+          <span class="title-mark" aria-hidden="true"></span>
+          <h1 class="title">Murmuration</h1>
+        </div>
+        <button id="pause-toggle" type="button" class="pause-btn" aria-pressed="false">
+          <svg id="pause-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="3" y="2.5" width="3.5" height="11" rx="1" />
+            <rect x="9.5" y="2.5" width="3.5" height="11" rx="1" />
+          </svg>
+          <span id="pause-label">Pause</span>
+        </button>
+      </header>
+
+      <div id="audio-status" class="status-badge" data-state="no_device" role="status" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <div class="status-text-wrap">
+          <span id="status-label" class="status-label">No Audio Device</span>
+          <span id="status-detail" class="status-detail"></span>
+        </div>
+      </div>
+
+      <div class="divider" role="separator"></div>
+
+      <section class="controls">
+        <div class="inline-row">
+          <span class="control-label">Visual Mode</span>
+          <div class="segmented" role="group" aria-label="Visual Mode">
+            <button type="button" class="seg-btn" data-config-key="visualMode" data-value="starlings" aria-pressed="true">
+              Starlings
+            </button>
+            <button type="button" class="seg-btn" data-config-key="visualMode" data-value="luminous" aria-pressed="false">
+              Luminous
+            </button>
+          </div>
+        </div>
+
+        <div id="starling-tint-row" class="inline-row">
+          <span class="control-label">Starling Tint</span>
+          <div class="segmented" role="group" aria-label="Starling Tint">
+            <button type="button" class="seg-btn" data-config-key="starlingTint" data-value="dark" aria-pressed="true">
+              Dark
+            </button>
+            <button type="button" class="seg-btn" data-config-key="starlingTint" data-value="light" aria-pressed="false">
+              Light
+            </button>
+          </div>
+        </div>
+
+        <label class="slider-row" for="opacity-slider">
+          <span class="slider-head">
+            <span class="control-label">Opacity</span>
+            <span id="opacity-value" class="slider-value">92%</span>
+          </span>
+          <input id="opacity-slider" type="range" min="0.2" max="1" step="0.01" value="0.92" />
+        </label>
+
+        <label class="slider-row" for="flock-slider">
+          <span class="slider-head">
+            <span class="control-label">Flock Size</span>
+            <span id="flock-value" class="slider-value">1,500</span>
+          </span>
+          <input id="flock-slider" type="range" min="300" max="3500" step="50" value="1500" />
+        </label>
+
+        <label class="slider-row" for="sensitivity-slider">
+          <span class="slider-head">
+            <span class="control-label">Music Sensitivity</span>
+            <span id="sensitivity-value" class="slider-value">1.0×</span>
+          </span>
+          <input id="sensitivity-slider" type="range" min="0.3" max="2.5" step="0.05" value="1" />
+        </label>
+
+        <div class="stack-row">
+          <span class="control-label">On Silence</span>
+          <div class="segmented" role="group" aria-label="On Silence">
+            <button type="button" class="seg-btn" data-config-key="silenceBehavior" data-value="fade" aria-pressed="true">
+              Fade out after 8s
+            </button>
+            <button type="button" class="seg-btn" data-config-key="silenceBehavior" data-value="glide" aria-pressed="false">
+              Calm ambient glide
+            </button>
+          </div>
+        </div>
+
+        <div class="stack-row">
+          <span class="control-label">Layer Mode</span>
+          <div class="segmented" role="group" aria-label="Layer Mode">
+            <button type="button" class="seg-btn" data-config-key="layerMode" data-value="desktop" aria-pressed="true">
+              Desktop-level
+            </button>
+            <button type="button" class="seg-btn" data-config-key="layerMode" data-value="topmost" aria-pressed="false">
+              Always on Top
+            </button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="/src/settings/main.ts"></script>
   </body>
 </html>

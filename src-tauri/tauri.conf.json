@@ -22,6 +22,20 @@
         "resizable": false,
         "focus": false,
         "visible": false
+      },
+      {
+        "label": "settings",
+        "title": "Murmuration Settings",
+        "url": "settings.html",
+        "width": 320,
+        "height": 430,
+        "transparent": true,
+        "decorations": false,
+        "shadow": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "visible": false
       }
     ],
     "security": {

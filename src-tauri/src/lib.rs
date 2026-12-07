@@ -1,59 +1,179 @@
 pub mod audio;
 pub mod config;
+pub mod tray;
 pub mod window;
 
+use audio::AudioStatus;
+use config::{AppConfig, LayerSetting};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{
-    image::Image,
-    menu::{Menu, MenuItem},
-    tray::TrayIconBuilder,
-    Manager,
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State};
+use window::overlay::{
+    configure_overlay_window, is_fullscreen_app_active, set_layer_mode, LayerMode,
 };
-use window::overlay::{configure_overlay_window, set_layer_mode, LayerMode};
+
+pub struct OcclusionState(pub Arc<AtomicBool>);
+
+pub fn layer_setting_to_mode(setting: LayerSetting) -> LayerMode {
+    match setting {
+        LayerSetting::Desktop => LayerMode::Desktop,
+        LayerSetting::Topmost => LayerMode::Topmost,
+    }
+}
+
+pub(crate) fn apply_config_update(app: &AppHandle, mut next: AppConfig) -> Result<AppConfig, String> {
+    next.clamp();
+    next.save()?;
+
+    let prev_layer = {
+        let state = app.state::<Mutex<AppConfig>>();
+        let guard = state
+            .lock()
+            .map_err(|_| "failed to lock AppConfig state".to_string())?;
+        guard.layer_mode
+    };
+
+    if prev_layer != next.layer_mode {
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            set_layer_mode(&overlay, layer_setting_to_mode(next.layer_mode))?;
+        }
+    }
+
+    {
+        let state = app.state::<Mutex<AppConfig>>();
+        let mut guard = state
+            .lock()
+            .map_err(|_| "failed to lock AppConfig state".to_string())?;
+        *guard = next.clone();
+    }
+
+    if next.layer_mode == LayerSetting::Topmost {
+        if let Some(occlusion) = app.try_state::<OcclusionState>() {
+            if occlusion.0.swap(false, Ordering::SeqCst) {
+                let _ = app.emit("occlusion-changed", false);
+            }
+        }
+    }
+
+    if let Some(tray_state) = app.try_state::<tray::TrayMenuState>() {
+        tray_state.sync_labels(&next);
+    }
+
+    let _ = app.emit("config-changed", &next);
+    Ok(next)
+}
+
+#[tauri::command]
+fn get_config(state: State<'_, Mutex<AppConfig>>) -> AppConfig {
+    state
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_else(|_| AppConfig::default())
+}
+
+#[tauri::command]
+fn update_config(app: AppHandle, config: AppConfig) -> Result<AppConfig, String> {
+    apply_config_update(&app, config)
+}
+
+#[tauri::command]
+fn get_audio_status(status_state: State<'_, Arc<Mutex<AudioStatus>>>) -> AudioStatus {
+    status_state
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default()
+}
+
+fn start_occlusion_poll_thread(app: AppHandle, overlay_hwnd: isize, occlusion: Arc<AtomicBool>) {
+    let _ = std::thread::Builder::new()
+        .name("occlusion-poll".to_string())
+        .spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(1));
+
+            let layer_mode = app
+                .state::<Mutex<AppConfig>>()
+                .lock()
+                .map(|guard| guard.layer_mode)
+                .unwrap_or(LayerSetting::Desktop);
+
+            let detected = if layer_mode == LayerSetting::Desktop {
+                is_fullscreen_app_active(overlay_hwnd)
+            } else {
+                false
+            };
+
+            let current_layer = app
+                .state::<Mutex<AppConfig>>()
+                .lock()
+                .map(|guard| guard.layer_mode)
+                .unwrap_or(LayerSetting::Desktop);
+
+            let next_occluded = if current_layer == LayerSetting::Desktop {
+                detected
+            } else {
+                false
+            };
+
+            let prev = occlusion.swap(next_occluded, Ordering::SeqCst);
+            if prev != next_occluded {
+                let _ = app.emit("occlusion-changed", next_occluded);
+            }
+        });
+}
 
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let audio_status = Arc::new(Mutex::new(audio::AudioStatus::default()));
+            let initial_config = AppConfig::load();
+            let initial_layer = layer_setting_to_mode(initial_config.layer_mode);
+            app.manage(Mutex::new(initial_config.clone()));
+
+            let occlusion_flag = Arc::new(AtomicBool::new(false));
+            app.manage(OcclusionState(Arc::clone(&occlusion_flag)));
+
+            let audio_status = Arc::new(Mutex::new(AudioStatus::default()));
             app.manage(Arc::clone(&audio_status));
-            audio::start_audio_thread(app.handle().clone(), audio_status);
+            audio::start_audio_thread(app.handle().clone(), Arc::clone(&audio_status));
 
             let overlay = app.get_webview_window("overlay").expect("overlay window");
-            configure_overlay_window(&overlay, LayerMode::Desktop)
+            configure_overlay_window(&overlay, initial_layer)
                 .expect("configure overlay window");
 
-            let desktop_item =
-                MenuItem::with_id(app, "layer_desktop", "Layer: Desktop-level", true, None::<&str>)?;
-            let topmost_item =
-                MenuItem::with_id(app, "layer_topmost", "Layer: Always on Top", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&desktop_item, &topmost_item, &quit_item])?;
+            #[cfg(windows)]
+            let overlay_hwnd = overlay.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+            #[cfg(not(windows))]
+            let overlay_hwnd = 0isize;
 
-            let tray_icon =
-                Image::from_bytes(include_bytes!("../icons/icon.png")).expect("load tray icon");
+            tray::attach_settings_window_events(app.handle());
+            tray::setup_tray(app.handle(), &initial_config)?;
 
-            TrayIconBuilder::new()
-                .icon(tray_icon)
-                .menu(&menu)
-                .tooltip("Murmuration Visualizer (Phase 0 Spike)")
-                .on_menu_event(|app, event| {
-                    if let Some(overlay) = app.get_webview_window("overlay") {
-                        match event.id.as_ref() {
-                            "layer_desktop" => {
-                                let _ = set_layer_mode(&overlay, LayerMode::Desktop);
-                            }
-                            "layer_topmost" => {
-                                let _ = set_layer_mode(&overlay, LayerMode::Topmost);
-                            }
-                            "quit" => app.exit(0),
-                            _ => {}
-                        }
-                    }
-                })
-                .build(app)?;
+            start_occlusion_poll_thread(app.handle().clone(), overlay_hwnd, occlusion_flag);
 
             Ok(())
         })
+        .invoke_handler(tauri::generate_handler![
+            get_config,
+            update_config,
+            get_audio_status
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layer_setting_maps_to_overlay_layer_mode() {
+        assert_eq!(
+            layer_setting_to_mode(LayerSetting::Desktop),
+            LayerMode::Desktop
+        );
+        assert_eq!(
+            layer_setting_to_mode(LayerSetting::Topmost),
+            LayerMode::Topmost
+        );
+    }
 }
