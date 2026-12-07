@@ -532,4 +532,38 @@ describe('FlockSimulation', () => {
     }
     assertFiniteAndBounded(sim);
   });
+
+  it('propagates StarDisplay FOV + Inertial Spin turns cleanly without breaking cohesion or banking', () => {
+    const sim = new FlockSimulation(1000);
+    sim.setCount(400);
+    const dt = 1 / 60;
+    const groove = makeAudio({
+      bass: 0.55,
+      mid: 0.6,
+      high: 0.35,
+      energy: 0.58,
+      beat: 0.0,
+      arousal: 0.55,
+      valence: 0.65,
+    });
+
+    // Warm up flock
+    for (let f = 0; f < 30; f++) {
+      sim.step(dt, groove, 1.0, 'glide');
+    }
+
+    // Trigger a sharp beat turn wave and verify banking + spin response stays finite and active
+    sim.step(dt, { ...groove, beat: 1.0 }, 1.2, 'glide');
+    let maxAbsBank = 0;
+    for (let f = 0; f < 25; f++) {
+      sim.step(dt, groove, 1.0, 'glide');
+      for (let i = 0; i < sim.count; i++) {
+        const b = Math.abs(sim.bank[i]);
+        if (b > maxAbsBank) maxAbsBank = b;
+      }
+    }
+
+    assertFiniteAndBounded(sim);
+    expect(maxAbsBank).toBeGreaterThan(0.05);
+  });
 });

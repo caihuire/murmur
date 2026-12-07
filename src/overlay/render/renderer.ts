@@ -142,13 +142,14 @@ export class MurmurationRenderer {
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       alpha: true,
-      antialias: true,
+      antialias: false,
+      stencil: false,
       premultipliedAlpha: true,
       powerPreference: 'low-power',
     });
     this.renderer.setClearColor(0x000000, 0);
-    // Cap DPR at 1.5 to keep transparent MSAA framebuffer VRAM lean on high-DPI displays
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    // Keep native 1x CSS pixel ratio to minimize full-screen transparent framebuffer & DWM bandwidth
+    this.renderer.setPixelRatio(1);
 
     const width = Math.max(1, window.innerWidth);
     const height = Math.max(1, window.innerHeight);
@@ -260,10 +261,15 @@ export class MurmurationRenderer {
     const dstFlap = this.flapArray;
     const dstGlide = this.glideArray;
     const dstAlpha = this.birdAlphaArray;
+    let alphaChanged = false;
     for (let i = 0; i < activeCount; i++) {
       dstFlap[i] = srcFlap[i];
       dstGlide[i] = srcGlide[i];
-      dstAlpha[i] = srcAlpha[i];
+      const a = srcAlpha[i];
+      if (dstAlpha[i] !== a) {
+        dstAlpha[i] = a;
+        alphaChanged = true;
+      }
     }
 
     this.mesh.instanceMatrix.clearUpdateRanges();
@@ -278,9 +284,11 @@ export class MurmurationRenderer {
     this.glideAttr.addUpdateRange(0, activeCount);
     this.glideAttr.needsUpdate = true;
 
-    this.birdAlphaAttr.clearUpdateRanges();
-    this.birdAlphaAttr.addUpdateRange(0, activeCount);
-    this.birdAlphaAttr.needsUpdate = true;
+    if (alphaChanged) {
+      this.birdAlphaAttr.clearUpdateRanges();
+      this.birdAlphaAttr.addUpdateRange(0, activeCount);
+      this.birdAlphaAttr.needsUpdate = true;
+    }
 
     this.elapsedSec += 1 / 60;
     this.uniforms.uVisibility.value = Math.min(1.0, Math.max(0.0, sim.visibilityAlpha));
@@ -303,7 +311,7 @@ export class MurmurationRenderer {
     if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(1);
     this.renderer.setSize(w, h, false);
   }
 

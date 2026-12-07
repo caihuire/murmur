@@ -21,6 +21,9 @@ declare global {
 }
 
 const STALE_FRAME_TIMEOUT_MS = 500;
+// Cap rendering to 60 FPS on high-refresh monitors (120–240Hz) to avoid unnecessary
+// full-screen transparent DWM compositing; 1.5 ms tolerance avoids skipping frames on 60Hz panels.
+const MIN_FRAME_INTERVAL_MS = 1000 / 60 - 1.5;
 
 function makeSilentAudio(): AudioFrame {
   return {
@@ -170,6 +173,12 @@ function tick(now: number): void {
 
   if (config.paused || isOccluded) {
     haltRendering();
+    return;
+  }
+
+  // Throttle on high-refresh-rate monitors (>60Hz) before stepping or submitting WebGL work
+  if (lastLoopTime > 0 && now - lastLoopTime < MIN_FRAME_INTERVAL_MS) {
+    rafId = requestAnimationFrame(tick);
     return;
   }
 

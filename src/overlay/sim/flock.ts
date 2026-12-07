@@ -27,6 +27,15 @@ const MAX_NEIGHBOR_CANDIDATES = 18;
 const DENSE_NEIGHBOR_CANDIDATES = 12;
 const TOPOLOGICAL_K = 6;
 
+// StarDisplay + Inertial Spin Model (ISM) constants:
+// ~254 deg front/lateral vision cone (cos(127 deg) ~= -0.60); ignores birds directly behind
+const FOV_COS = -0.6;
+const FOV_COS_SQ = FOV_COS * FOV_COS;
+// Slightly underdamped spin oscillator (J/chi vs eta/chi) for crisp, undamped turn waves
+const SPIN_INERTIA_GAIN = 9.5;
+const SPIN_DAMPING = 4.2;
+const MAX_SPIN = 5.2; // rad/s aerodynamic turn-rate ceiling
+
 function clampFinite(v: number, min: number, max: number, fallback = 0): number {
   return !Number.isFinite(v) ? fallback : v <= min ? min : v >= max ? max : v;
 }
@@ -133,6 +142,7 @@ export class FlockSimulation {
   private readonly hash: SpatialHash3D;
   private readonly attractors: AttractorSystem;
   private readonly neighborIds: Int32Array;
+  private readonly spin: Float32Array;
   private readonly waveImpulse: Float32Array;
   private readonly waveDelay: Float32Array;
   private readonly waveDir: Float32Array;
@@ -176,6 +186,7 @@ export class FlockSimulation {
     this.hash = new SpatialHash3D(this.maxBirds, 2.8, 65536);
     this.attractors = new AttractorSystem();
     this.neighborIds = new Int32Array(TOPOLOGICAL_K);
+    this.spin = new Float32Array(this.maxBirds * 3);
     this.waveImpulse = new Float32Array(this.maxBirds);
     this.waveDelay = new Float32Array(this.maxBirds);
     this.waveDir = new Float32Array(this.maxBirds);
@@ -298,6 +309,9 @@ export class FlockSimulation {
     this.vel[i3] = (dx / len) * speed;
     this.vel[i3 + 1] = (dy / len) * speed;
     this.vel[i3 + 2] = (dz / len) * speed;
+    this.spin[i3] = 0;
+    this.spin[i3 + 1] = 0;
+    this.spin[i3 + 2] = 0;
     this.bank[i] = 0;
   }
 
@@ -410,6 +424,7 @@ export class FlockSimulation {
     const waveImpulse = this.waveImpulse;
     const waveDelay = this.waveDelay;
     const waveDir = this.waveDir;
+    const spin = this.spin;
     const neighborIds = this.neighborIds;
 
     // 1. Rebuild spatial hash (O(N), zero allocations)
@@ -557,14 +572,17 @@ export class FlockSimulation {
     const glideDamp = 1 - Math.exp(-4.5 * h);
     const waveDecay = Math.exp(-6.0 * h);
     const speedRelax = 1 - Math.exp(-3.5 * h);
+    const spinDecay = Math.exp(-SPIN_DAMPING * h);
+    const spinGain = SPIN_INERTIA_GAIN * (alignWeight / 2.5);
 
     // Tighter personal space so high-density flocks pack into ink-dark folded ridges
     const sepRadiusSq = 2.25; // 1.5^2
     const maxCandidates = n > 6000 ? DENSE_NEIGHBOR_CANDIDATES : MAX_NEIGHBOR_CANDIDATES;
     const spineMaxIdx = SPINE_SAMPLES - 1;
     const sheetThickness = 0.95 + 0.45 * effHigh;
-    const sheetPullGain = (0.56 + 0.22 * pullStrength) * (1.0 - torusWeight * 0.72);
-    const flowGain = 0.38 + 0.14 * effEnergy;
+    // Slightly looser spring pull so emergent StarDisplay/ISM waves ripple cleanly across all 7 formations
+    const sheetPullGain = (0.48 + 0.20 * pullStrength) * (1.0 - torusWeight * 0.72);
+    const flowGain = 0.36 + 0.14 * effEnergy;
 
     // Hybrid cursor dynamics: slow movement creates a gentle swirling eddy;
     // fast sweeps part the flock like a diving peregrine falcon; idle cursor fades out cleanly.
@@ -606,7 +624,7 @@ export class FlockSimulation {
     const curRadius = 32.0;
     const curRadiusSq = curRadius * curRadius;
 
-    // 4. Per-bird Boids + folded-sheet ribbon attractor + coherent curl-wave integration
+    // 4. Per-bird StarDisplay (topological k=6 + blind-spot FOV) + Inertial Spin turning + 7-formation attractor
     for (let i = 0; i < n; i++) {
       const i3 = i * 3;
       const x = pos[i3];
@@ -615,6 +633,13 @@ export class FlockSimulation {
       const vx = vel[i3];
       const vy = vel[i3 + 1];
       const vz = vel[i3 + 2];
+
+      const curSpeedSq = vx * vx + vy * vy + vz * vz;
+      const curSpeed = curSpeedSq > 1e-8 ? Math.sqrt(curSpeedSq) : cruiseSpeed;
+      const invCurSpeed = 1.0 / curSpeed;
+      const vhx = vx * invCurSpeed;
+      const vhy = vy * invCurSpeed;
+      const vhz = vz * invCurSpeed;
 
       const nCount = hash.queryApproximateNearest(
         x,
@@ -635,6 +660,10 @@ export class FlockSimulation {
       let cohX = 0;
       let cohY = 0;
       let cohZ = 0;
+      let torqX = 0;
+      let torqY = 0;
+      let torqZ = 0;
+      let visCount = 0;
 
       if (nCount > 0) {
         for (let j = 0; j < nCount; j++) {
@@ -645,6 +674,7 @@ export class FlockSimulation {
           const dz = z - pos[n3 + 2];
           const d2 = dx * dx + dy * dy + dz * dz;
 
+          // Short-range metric separation applies in all directions (collision avoidance)
           if (d2 < sepRadiusSq && d2 > 1e-5) {
             const invD2 = 1.0 / Math.max(d2, 0.22);
             sepX += dx * invD2;
@@ -652,23 +682,47 @@ export class FlockSimulation {
             sepZ += dz * invD2;
           }
 
-          aliX += vel[n3];
-          aliY += vel[n3 + 1];
-          aliZ += vel[n3 + 2];
+          // StarDisplay blind-spot FOV filter for alignment & cohesion (zero-sqrt check):
+          // Vector to neighbor is (-dx, -dy, -dz); visible if in front hemisphere or cos(angle) > FOV_COS
+          const dotToN = -(dx * vhx + dy * vhy + dz * vhz);
+          if (dotToN >= 0 || dotToN * dotToN < FOV_COS_SQ * d2) {
+            aliX += vel[n3];
+            aliY += vel[n3 + 1];
+            aliZ += vel[n3 + 2];
 
-          cohX += pos[n3];
-          cohY += pos[n3 + 1];
-          cohZ += pos[n3 + 2];
+            cohX += pos[n3];
+            cohY += pos[n3 + 1];
+            cohZ += pos[n3 + 2];
+            visCount++;
+          }
         }
 
-        const invN = 1.0 / nCount;
-        aliX = aliX * invN - vx;
-        aliY = aliY * invN - vy;
-        aliZ = aliZ * invN - vz;
+        if (visCount > 0) {
+          const invVis = 1.0 / visCount;
+          const avgVx = aliX * invVis;
+          const avgVy = aliY * invVis;
+          const avgVz = aliZ * invVis;
 
-        cohX = cohX * invN - x;
-        cohY = cohY * invN - y;
-        cohZ = cohZ * invN - z;
+          // Inertial Spin social alignment torque: v_hat x avg_u_hat
+          const avgVLenSq = avgVx * avgVx + avgVy * avgVy + avgVz * avgVz;
+          if (avgVLenSq > 1e-6) {
+            const invAvgV = 1.0 / Math.sqrt(avgVLenSq);
+            const uhx = avgVx * invAvgV;
+            const uhy = avgVy * invAvgV;
+            const uhz = avgVz * invAvgV;
+            torqX = vhy * uhz - vhz * uhy;
+            torqY = vhz * uhx - vhx * uhz;
+            torqZ = vhx * uhy - vhy * uhx;
+          }
+
+          aliX = avgVx - vx;
+          aliY = avgVy - vy;
+          aliZ = avgVz - vz;
+
+          cohX = cohX * invVis - x;
+          cohY = cohY * invVis - y;
+          cohZ = cohZ * invVis - z;
+        }
       }
 
       // Select branch spine (single folded veil, dual vortex/double-helix, or triple cluster)
@@ -861,13 +915,65 @@ export class FlockSimulation {
         }
       }
 
-      const accX = sepX * sepWeight * 8.5 + aliX * alignWeight + cohX * cohWeight * 0.75 + attFx + waveFx + turbX + bndFx + curFx;
-      const accY = sepY * sepWeight * 8.5 + aliY * alignWeight + cohY * cohWeight * 0.75 + attFy + waveFy + turbY + bndFy + curFy;
-      const accZ = sepZ * sepWeight * 8.5 + aliZ * alignWeight + cohZ * cohWeight * 0.75 + attFz + waveFz + turbZ + bndFz + curFz;
+      // Inertial Spin update: social alignment torque + gentle coupling to external turns (beat/cursor/formation)
+      const extX = attFx + waveFx + curFx;
+      const extY = attFy + waveFy + curFy;
+      const extZ = attFz + waveFz + curFz;
+      const extSpinScale = 0.16 * invCurSpeed;
+      const extTorqX = (vhy * extZ - vhz * extY) * extSpinScale;
+      const extTorqY = (vhz * extX - vhx * extZ) * extSpinScale;
+      const extTorqZ = (vhx * extY - vhy * extX) * extSpinScale;
 
-      let nvx = vx + accX * h;
-      let nvy = vy + accY * h;
-      let nvz = vz + accZ * h;
+      let sx = spin[i3] * spinDecay + (torqX * spinGain + extTorqX) * h;
+      let sy = spin[i3 + 1] * spinDecay + (torqY * spinGain + extTorqY) * h;
+      let sz = spin[i3 + 2] * spinDecay + (torqZ * spinGain + extTorqZ) * h;
+      const spinMagSq = sx * sx + sy * sy + sz * sz;
+      let spinMag = 0;
+      if (spinMagSq > 1e-8) {
+        spinMag = Math.sqrt(spinMagSq);
+        if (spinMag > MAX_SPIN) {
+          const sClamp = MAX_SPIN / spinMag;
+          sx *= sClamp;
+          sy *= sClamp;
+          sz *= sClamp;
+          spinMag = MAX_SPIN;
+        }
+      }
+      spin[i3] = sx;
+      spin[i3 + 1] = sy;
+      spin[i3 + 2] = sz;
+
+      // Exact Rodrigues rotation of velocity around spin axis (preserves speed, zero allocations)
+      let rvx = vx;
+      let rvy = vy;
+      let rvz = vz;
+      if (spinMag > 1e-4) {
+        const theta = spinMag * h;
+        const invSm = 1.0 / spinMag;
+        const kx = sx * invSm;
+        const ky = sy * invSm;
+        const kz = sz * invSm;
+        const cosT = Math.cos(theta);
+        const sinT = Math.sin(theta);
+        const oneMinusCos = 1.0 - cosT;
+        const cxv = ky * vz - kz * vy;
+        const cyv = kz * vx - kx * vz;
+        const czv = kx * vy - ky * vx;
+        const kdv = kx * vx + ky * vy + kz * vz;
+        rvx = vx * cosT + cxv * sinT + kx * kdv * oneMinusCos;
+        rvy = vy * cosT + cyv * sinT + ky * kdv * oneMinusCos;
+        rvz = vz * cosT + czv * sinT + kz * kdv * oneMinusCos;
+      }
+
+      // Linear forces (light residual alignment damping complements spin-driven wave turning)
+      const residualAlign = alignWeight * 0.35;
+      const accX = sepX * sepWeight * 8.5 + aliX * residualAlign + cohX * cohWeight * 0.75 + extX + turbX + bndFx;
+      const accY = sepY * sepWeight * 8.5 + aliY * residualAlign + cohY * cohWeight * 0.75 + extY + turbY + bndFy;
+      const accZ = sepZ * sepWeight * 8.5 + aliZ * residualAlign + cohZ * cohWeight * 0.75 + extZ + turbZ + bndFz;
+
+      let nvx = rvx + accX * h;
+      let nvy = rvy + accY * h;
+      let nvz = rvz + accZ * h;
 
       // Speed regulation toward cruiseSpeed & hard clamp [MIN_SPEED, MAX_SPEED]
       const speedSq = nvx * nvx + nvy * nvy + nvz * nvz;
@@ -907,8 +1013,8 @@ export class FlockSimulation {
       vel[i3 + 1] = nvy;
       vel[i3 + 2] = nvz;
 
-      // Centripetal banking angle from lateral acceleration
-      const latAcc = (nvx * accZ - nvz * accX) / Math.max(speed, 1.0);
+      // Centripetal + aerodynamic spin banking angle (rolls naturally into every ISM turning wave)
+      const latAcc = (nvx * accZ - nvz * accX) / Math.max(speed, 1.0) - sy * speed * 0.65;
       const targetBank = Number.isFinite(latAcc)
         ? clampFinite(Math.atan(latAcc * 0.085), -MAX_BANK, MAX_BANK, 0)
         : 0;
