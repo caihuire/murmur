@@ -241,68 +241,68 @@ export class AttractorSystem {
     const tempoScale = bpmConf > 0.25 && bpmVal > 0 ? 1.0 + ((bpmVal - 110) / 110) * 0.40 * bpmConf : 1.0;
     this.phase +=
       h *
-      (0.42 + 0.45 * this.smoothEnergy + 0.25 * this.smoothMid + 0.20 * this.smoothArousal + 0.55 * effPulse) *
-      Math.max(0.68, Math.min(1.50, tempoScale));
+      (0.24 + 0.22 * this.smoothEnergy + 0.14 * this.smoothMid + 0.10 * this.smoothArousal + 0.22 * effPulse) *
+      Math.max(0.72, Math.min(1.32, tempoScale));
     const p = this.phase;
 
-    // Mood-based vertical lift & horizontal breadth
-    const moodLiftY = (this.smoothValence - 0.5) * 9.0;
-    const breadthScale = 0.88 + 0.24 * this.smoothValence;
+    // Mood-based vertical lift & horizontal breadth (framed gracefully inside the sky)
+    const moodLiftY = (this.smoothValence - 0.5) * 6.0;
+    const breadthScale = 0.90 + 0.18 * this.smoothValence;
 
-    // 1. Orbital Drift (wide serene ellipse)
-    const dx = Math.sin(p * 0.55) * 42 * breadthScale;
-    const dy = Math.sin(p * 0.37) * 14 + moodLiftY;
-    const dz = Math.cos(p * 0.55) * 24;
+    // 1. Orbital Drift (graceful billowing arc)
+    const dx = Math.sin(p * 0.55) * 28 * breadthScale;
+    const dy = Math.sin(p * 0.37) * 10 + moodLiftY;
+    const dz = Math.cos(p * 0.55) * 16;
 
-    // 2. Figure-8 Ribbon (sweeping 3D Lissajous curve)
-    const rx = Math.sin(p * 0.95) * 58 * breadthScale;
-    const ry = Math.sin(p * 1.9) * 23 + Math.cos(p * 0.65) * 5 + moodLiftY;
-    const rz = Math.cos(p * 0.95) * 26;
+    // 2. Figure-8 Ribbon (sculptural 3D Lissajous curve)
+    const rx = Math.sin(p * 0.95) * 36 * breadthScale;
+    const ry = Math.sin(p * 1.9) * 15 + Math.cos(p * 0.65) * 3.5 + moodLiftY;
+    const rz = Math.cos(p * 0.95) * 17;
 
-    // 3. Swooping Wave (graceful undulating curtain crests across sky)
-    const wx = Math.sin(p * 0.72) * 64 * breadthScale;
-    const wy = Math.sin(p * 1.44 + Math.cos(p * 0.36)) * 22 + 4.0 + moodLiftY * 0.6;
-    const wz = Math.cos(p * 0.54) * 22;
+    // 3. Swooping Wave (undulating curtain across sky)
+    const wx = Math.sin(p * 0.72) * 40 * breadthScale;
+    const wy = Math.sin(p * 1.44 + Math.cos(p * 0.36)) * 14 + 2.5 + moodLiftY * 0.6;
+    const wz = Math.cos(p * 0.54) * 15;
 
-    // 4. Rising Helix (double-strand corkscrew climbing & looping smoothly)
-    const hClimb1 = Math.sin(p * 0.68) * 26 + moodLiftY * 0.5;
-    const h1x = Math.cos(p * 1.85) * 24;
+    // 4. Rising Helix (compact double-strand corkscrew)
+    const hClimb1 = Math.sin(p * 0.68) * 16 + moodLiftY * 0.5;
+    const h1x = Math.cos(p * 1.85) * 16;
     const h1y = hClimb1;
-    const h1z = Math.sin(p * 1.85) * 24;
+    const h1z = Math.sin(p * 1.85) * 16;
 
-    const hClimb2 = Math.sin(p * 0.68 + Math.PI * 0.5) * 26 + moodLiftY * 0.5;
-    const h2x = Math.cos(p * 1.85 + Math.PI) * 24;
+    const hClimb2 = Math.sin(p * 0.68 + Math.PI * 0.5) * 16 + moodLiftY * 0.5;
+    const h2x = Math.cos(p * 1.85 + Math.PI) * 16;
     const h2y = hClimb2;
-    const h2z = Math.sin(p * 1.85 + Math.PI) * 24;
+    const h2z = Math.sin(p * 1.85 + Math.PI) * 16;
 
     // 5. Torus Ring (centered breathing halo ring)
-    const tx = Math.sin(p * 0.45) * 12;
-    const ty = Math.cos(p * 0.62) * 8 + moodLiftY * 0.4;
-    const tz = Math.cos(p * 0.45) * 10;
+    const tx = Math.sin(p * 0.45) * 8;
+    const ty = Math.cos(p * 0.62) * 6 + moodLiftY * 0.4;
+    const tz = Math.cos(p * 0.45) * 7;
 
-    // 6. Dual Vortex (tight counter-orbiting twin vortices splitting & merging)
+    // 6. Dual Vortex (cohesive counter-orbiting twin vortices)
     const splitOsc = 0.55 + 0.45 * Math.sin(p * 0.5);
-    const v1x = -28 * splitOsc + Math.cos(p * 1.55) * 17;
-    const v1y = Math.sin(p * 1.15) * 13 + moodLiftY * 0.5;
-    const v1z = Math.sin(p * 1.55) * 17;
+    const v1x = -18 * splitOsc + Math.cos(p * 1.55) * 11;
+    const v1y = Math.sin(p * 1.15) * 9 + moodLiftY * 0.5;
+    const v1z = Math.sin(p * 1.55) * 11;
 
-    const v2x = 28 * splitOsc + Math.cos(-p * 1.55 + Math.PI) * 17;
-    const v2y = Math.sin(-p * 1.15 + 0.7) * 13 + moodLiftY * 0.5;
-    const v2z = Math.sin(-p * 1.55 + Math.PI) * 17;
+    const v2x = 18 * splitOsc + Math.cos(-p * 1.55 + Math.PI) * 11;
+    const v2y = Math.sin(-p * 1.15 + 0.7) * 9 + moodLiftY * 0.5;
+    const v2z = Math.sin(-p * 1.55 + Math.PI) * 11;
 
-    // 7. Triple Cluster (braided trefoil of 3 orbiting sub-flocks: 0, 120, 240 deg)
-    const tRad = 32 + 8 * Math.sin(p * 0.65);
+    // 7. Triple Cluster (braided trefoil of 3 close sub-flocks)
+    const tRad = 20 + 5 * Math.sin(p * 0.65);
     const t1x = Math.cos(p * 1.35) * tRad;
-    const t1y = Math.sin(p * 2.02) * 16 + moodLiftY * 0.5;
-    const t1z = Math.sin(p * 1.35) * 22;
+    const t1y = Math.sin(p * 2.02) * 11 + moodLiftY * 0.5;
+    const t1z = Math.sin(p * 1.35) * 14;
 
     const t2x = Math.cos(p * 1.35 + (2 * Math.PI) / 3) * tRad;
-    const t2y = Math.sin(p * 2.02 + (2 * Math.PI) / 3) * 16 + moodLiftY * 0.5;
-    const t2z = Math.sin(p * 1.35 + (2 * Math.PI) / 3) * 22;
+    const t2y = Math.sin(p * 2.02 + (2 * Math.PI) / 3) * 11 + moodLiftY * 0.5;
+    const t2z = Math.sin(p * 1.35 + (2 * Math.PI) / 3) * 14;
 
     const t3x = Math.cos(p * 1.35 + (4 * Math.PI) / 3) * tRad;
-    const t3y = Math.sin(p * 2.02 + (4 * Math.PI) / 3) * 16 + moodLiftY * 0.5;
-    const t3z = Math.sin(p * 1.35 + (4 * Math.PI) / 3) * 22;
+    const t3y = Math.sin(p * 2.02 + (4 * Math.PI) / 3) * 11 + moodLiftY * 0.5;
+    const t3z = Math.sin(p * 1.35 + (4 * Math.PI) / 3) * 14;
 
     const wd = this.driftWeight;
     const wr = this.ribbonWeight;
@@ -386,22 +386,22 @@ export class AttractorSystem {
     this.state.dominantFormation = dominant;
 
     this.state.swirlStrength =
-      0.28 * wd + 0.56 * wr + 0.42 * ww + 1.15 * wh + 1.45 * wt + 1.35 * wv + 1.10 * w3;
-    this.state.pullStrength = 0.8 + 0.65 * this.smoothEnergy + 0.55 * wv + 0.45 * w3 + 0.4 * wh;
+      0.22 * wd + 0.42 * wr + 0.34 * ww + 0.85 * wh + 1.10 * wt + 0.95 * wv + 0.80 * w3;
+    this.state.pullStrength = 1.0 + 0.55 * this.smoothEnergy + 0.45 * wv + 0.40 * w3 + 0.35 * wh;
     this.state.orbitRadius =
-      26 * wd + 18 * wr + 20 * ww + 12 * wh + (28 + 6 * this.smoothBass) * wt + 11 * wv + 10 * w3;
+      18 * wd + 13 * wr + 14 * ww + 9 * wh + (19 + 4 * this.smoothBass) * wt + 8 * wv + 7 * w3;
 
     // Populate zero-allocation 3D folded-sheet ribbon spines so birds flow along
-    // sweeping, twisting 3D veils (creating crisp dark edge-on ridges & translucent faces).
+    // sweeping, cohesive 3D veils framed cleanly in the sky.
     const trailSpan =
-      2.35 * wd + 2.55 * wr + 2.85 * ww + 2.15 * wh + 1.65 * wt + 1.85 * wv + 1.75 * w3;
+      1.65 * wd + 1.80 * wr + 2.00 * ww + 1.50 * wh + 1.25 * wt + 1.35 * wv + 1.25 * w3;
     const baseRibbonWidth =
-      (16.5 * wd + 15.0 * wr + 17.5 * ww + 10.5 * wh + 9.5 * wt + 10.0 * wv + 8.5 * w3) *
-      (0.92 + 0.16 * this.smoothValence);
+      (10.5 * wd + 9.5 * wr + 11.2 * ww + 7.2 * wh + 6.8 * wt + 6.8 * wv + 5.8 * w3) *
+      (0.94 + 0.12 * this.smoothValence);
     const twistRate =
-      2.4 * wd + 3.4 * wr + 2.9 * ww + 3.8 * wh + 2.2 * wt + 3.2 * wv + 3.0 * w3;
+      2.2 * wd + 2.9 * wr + 2.5 * ww + 3.2 * wh + 2.0 * wt + 2.8 * wv + 2.6 * w3;
     const archAmp =
-      5.5 * wd + 4.8 * wr + 6.4 * ww + 3.2 * wh + 2.5 * wt + 3.0 * wv + 2.6 * w3;
+      3.8 * wd + 3.4 * wr + 4.4 * ww + 2.4 * wh + 1.9 * wt + 2.2 * wv + 2.0 * w3;
 
     this.fillSpine(
       this.state.primarySpine,
@@ -476,33 +476,33 @@ export class AttractorSystem {
     out: Float32Array,
     offset: number,
   ): void {
-    // 1. Orbital Drift (wide serene billowing arc)
-    const dx = Math.sin(ps * 0.55) * 44 * breadthScale;
-    const dy = Math.sin(ps * 0.37) * 15 + Math.cos(ps * 0.74) * 3.5 + moodLiftY;
-    const dz = Math.cos(ps * 0.55) * 24;
+    // 1. Orbital Drift (graceful billowing arc)
+    const dx = Math.sin(ps * 0.55) * 28 * breadthScale;
+    const dy = Math.sin(ps * 0.37) * 10 + Math.cos(ps * 0.74) * 2.5 + moodLiftY;
+    const dz = Math.cos(ps * 0.55) * 16;
 
-    // 2. Figure-8 Ribbon (sweeping vertical/3D Lissajous veil)
-    const rx = Math.sin(ps * 0.95) * 58 * breadthScale;
-    const ry = Math.sin(ps * 1.9) * 24 + Math.cos(ps * 0.65) * 5 + moodLiftY;
-    const rz = Math.cos(ps * 0.95) * 26;
+    // 2. Figure-8 Ribbon (sculptural 3D Lissajous veil)
+    const rx = Math.sin(ps * 0.95) * 36 * breadthScale;
+    const ry = Math.sin(ps * 1.9) * 15 + Math.cos(ps * 0.65) * 3.5 + moodLiftY;
+    const rz = Math.cos(ps * 0.95) * 17;
 
-    // 3. Swooping Wave (graceful undulating curtain across sky)
-    const wx = Math.sin(ps * 0.72) * 64 * breadthScale;
-    const wy = Math.sin(ps * 1.44 + Math.cos(ps * 0.36)) * 22 + 4.0 + moodLiftY * 0.6;
-    const wz = Math.cos(ps * 0.54) * 22;
+    // 3. Swooping Wave (undulating curtain across sky)
+    const wx = Math.sin(ps * 0.72) * 40 * breadthScale;
+    const wy = Math.sin(ps * 1.44 + Math.cos(ps * 0.36)) * 14 + 2.5 + moodLiftY * 0.6;
+    const wz = Math.cos(ps * 0.54) * 15;
 
     // 4. Rising Helix
     const hAngle = branch === 1 ? ps * 1.85 + Math.PI : ps * 1.85;
     const hClimb =
-      Math.sin(branch === 1 ? ps * 0.68 + Math.PI * 0.5 : ps * 0.68) * 26 + moodLiftY * 0.5;
-    const hx = Math.cos(hAngle) * 24;
+      Math.sin(branch === 1 ? ps * 0.68 + Math.PI * 0.5 : ps * 0.68) * 16 + moodLiftY * 0.5;
+    const hx = Math.cos(hAngle) * 16;
     const hy = hClimb;
-    const hz = Math.sin(hAngle) * 24;
+    const hz = Math.sin(hAngle) * 16;
 
     // 5. Torus Ring
-    const tx = Math.sin(ps * 0.45) * 12;
-    const ty = Math.cos(ps * 0.62) * 8 + moodLiftY * 0.4;
-    const tz = Math.cos(ps * 0.45) * 10;
+    const tx = Math.sin(ps * 0.45) * 8;
+    const ty = Math.cos(ps * 0.62) * 6 + moodLiftY * 0.4;
+    const tz = Math.cos(ps * 0.45) * 7;
 
     // 6. Dual Vortex
     const splitOsc = 0.55 + 0.45 * Math.sin(ps * 0.5);
@@ -510,21 +510,21 @@ export class AttractorSystem {
     let vy: number;
     let vz: number;
     if (branch === 1) {
-      vx = 28 * splitOsc + Math.cos(-ps * 1.55 + Math.PI) * 17;
-      vy = Math.sin(-ps * 1.15 + 0.7) * 13 + moodLiftY * 0.5;
-      vz = Math.sin(-ps * 1.55 + Math.PI) * 17;
+      vx = 18 * splitOsc + Math.cos(-ps * 1.55 + Math.PI) * 11;
+      vy = Math.sin(-ps * 1.15 + 0.7) * 9 + moodLiftY * 0.5;
+      vz = Math.sin(-ps * 1.55 + Math.PI) * 11;
     } else {
-      vx = -28 * splitOsc + Math.cos(ps * 1.55) * 17;
-      vy = Math.sin(ps * 1.15) * 13 + moodLiftY * 0.5;
-      vz = Math.sin(ps * 1.55) * 17;
+      vx = -18 * splitOsc + Math.cos(ps * 1.55) * 11;
+      vy = Math.sin(ps * 1.15) * 9 + moodLiftY * 0.5;
+      vz = Math.sin(ps * 1.55) * 11;
     }
 
     // 7. Triple Cluster
-    const tRad = 32 + 8 * Math.sin(ps * 0.65);
+    const tRad = 20 + 5 * Math.sin(ps * 0.65);
     const tOff = branch === 1 ? (2 * Math.PI) / 3 : branch === 2 ? (4 * Math.PI) / 3 : 0;
     const t3x = Math.cos(ps * 1.35 + tOff) * tRad;
-    const t3y = Math.sin(ps * 2.02 + tOff) * 16 + moodLiftY * 0.5;
-    const t3z = Math.sin(ps * 1.35 + tOff) * 22;
+    const t3y = Math.sin(ps * 2.02 + tOff) * 11 + moodLiftY * 0.5;
+    const t3z = Math.sin(ps * 1.35 + tOff) * 14;
 
     out[offset] = wd * dx + wr * rx + ww * wx + wh * hx + wt * tx + wv * vx + w3 * t3x;
     out[offset + 1] = wd * dy + wr * ry + ww * wy + wh * hy + wt * ty + wv * vy + w3 * t3y;

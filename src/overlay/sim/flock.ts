@@ -19,8 +19,8 @@ const HARD_BOUND_X = 125.0;
 const HARD_BOUND_Y = 72.0;
 const HARD_BOUND_Z = 78.0;
 
-const MIN_SPEED = 9.0;
-const MAX_SPEED = 42.0;
+const MIN_SPEED = 7.5;
+const MAX_SPEED = 26.0;
 const MAX_BANK = 1.18;
 
 const MAX_NEIGHBOR_CANDIDATES = 18;
@@ -494,24 +494,24 @@ export class FlockSimulation {
           1.2,
           0,
         );
-    const grooveSpeedSurge = effPulse * 6.5 + effBeat * 2.2;
+    const grooveSpeedSurge = effPulse * 3.2 + effBeat * 2.4;
 
-    const sepWeight = 1.45 + 0.25 * effBass;
-    const alignWeight = 2.1 + 1.35 * effMid;
-    const cohWeight = 0.95 + 1.05 * effBass + 0.45 * effEnergy;
-    const moodSpeedDelta = (effArousal - 0.35) * 3.5 + (effValence - 0.5) * 2.0;
+    const sepWeight = 1.15 + 0.15 * effBass;
+    const alignWeight = 2.5 + 1.25 * effMid;
+    const cohWeight = 1.35 + 1.15 * effBass + 0.55 * effEnergy;
+    const moodSpeedDelta = (effArousal - 0.35) * 2.4 + (effValence - 0.5) * 1.4;
     const cruiseSpeed =
       audio.isSilent && silenceBehavior === 'glide'
-        ? 13.5
+        ? 10.5
         : Math.min(
             MAX_SPEED,
             Math.max(
-              11.0,
-              15.5 + 8.0 * effMid + 3.8 * effEnergy + moodSpeedDelta + tempoNorm * 5.0 + grooveSpeedSurge,
+              9.5,
+              11.2 + 4.4 * effMid + 2.4 * effEnergy + moodSpeedDelta + tempoNorm * 5.2 + grooveSpeedSurge,
             ),
           );
 
-    const turbAmp = 1.8 + 5.2 * effHigh + 2.6 * effEnergy;
+    const turbAmp = 0.85 + 2.1 * effHigh + 1.1 * effEnergy;
     const baseFlapFreq =
       audio.isSilent && silenceBehavior === 'glide'
         ? 5.8
@@ -559,12 +559,12 @@ export class FlockSimulation {
     const speedRelax = 1 - Math.exp(-3.5 * h);
 
     // Tighter personal space so high-density flocks pack into ink-dark folded ridges
-    const sepRadiusSq = 2.56; // 1.6^2
+    const sepRadiusSq = 2.25; // 1.5^2
     const maxCandidates = n > 6000 ? DENSE_NEIGHBOR_CANDIDATES : MAX_NEIGHBOR_CANDIDATES;
     const spineMaxIdx = SPINE_SAMPLES - 1;
-    const sheetThickness = 1.65 + 0.95 * effHigh;
-    const sheetPullGain = (0.24 + 0.11 * pullStrength) * (1.0 - torusWeight * 0.72);
-    const flowGain = 0.24 + 0.12 * effEnergy;
+    const sheetThickness = 0.95 + 0.45 * effHigh;
+    const sheetPullGain = (0.56 + 0.22 * pullStrength) * (1.0 - torusWeight * 0.72);
+    const flowGain = 0.38 + 0.14 * effEnergy;
 
     // Hybrid cursor dynamics: slow movement creates a gentle swirling eddy;
     // fast sweeps part the flock like a diving peregrine falcon; idle cursor fades out cleanly.
@@ -765,7 +765,7 @@ export class FlockSimulation {
         }
       }
 
-      // Propagating beat-wave lateral turn impulse
+      // Propagating beat-wave lateral turn impulse (restrained so beats ripple smoothly without scattering)
       let waveFx = 0;
       let waveFy = 0;
       let waveFz = 0;
@@ -776,10 +776,10 @@ export class FlockSimulation {
         } else {
           const hSpd = Math.sqrt(vx * vx + vz * vz);
           if (hSpd > 1e-3) {
-            const wScale = (wi * 32.0 * waveDir[i]) / hSpd;
+            const wScale = (wi * 14.0 * waveDir[i]) / hSpd;
             waveFx = -vz * wScale;
             waveFz = vx * wScale;
-            waveFy = wi * 6.5 * waveDir[i];
+            waveFy = wi * 3.2 * waveDir[i];
           }
           waveImpulse[i] = wi * waveDecay;
         }

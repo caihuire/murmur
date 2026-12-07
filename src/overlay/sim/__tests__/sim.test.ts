@@ -477,7 +477,7 @@ describe('FlockSimulation', () => {
     expect(sim.diagnostics.moodLabel).toBe('Euphoric');
     expect(sim.diagnostics.maxCap).toBe(1500);
     expect(sim.diagnostics.dynamicFlockSize).toBe(true);
-    expect(sim.diagnostics.cruiseSpeed).toBeGreaterThan(20);
+    expect(sim.diagnostics.cruiseSpeed).toBeGreaterThan(16);
 
     // Beat surges and higher BPM increase cruiseSpeed measurably
     const baseAudio = makeAudio({
@@ -501,7 +501,7 @@ describe('FlockSimulation', () => {
       'fade',
       false,
     );
-    expect(sim.diagnostics.cruiseSpeed).toBeGreaterThan(slowSpeed + 8.0);
+    expect(sim.diagnostics.cruiseSpeed).toBeGreaterThan(slowSpeed + 6.0);
     expect(sim.diagnostics.bpm).toBe(165);
   });
 
