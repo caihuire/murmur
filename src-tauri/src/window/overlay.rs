@@ -18,6 +18,7 @@ mod win {
     use windows::Win32::Foundation::{
         BOOL, GetLastError, SetLastError, ERROR_SUCCESS, HWND, LPARAM, LRESULT, RECT, WPARAM,
     };
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_EXCLUDED_FROM_PEEK};
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
     };
@@ -241,6 +242,15 @@ mod win {
                 LayerMode::Desktop => set_desktop_owner(hwnd, find_desktop_host()),
                 LayerMode::Topmost => set_desktop_owner(hwnd, None),
             }
+
+            // Keep overlay visible during Windows DWM Aero Peek / taskbar thumbnail live previews
+            let exclude_from_peek = BOOL(1);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_EXCLUDED_FROM_PEEK,
+                &exclude_from_peek as *const BOOL as *const std::ffi::c_void,
+                std::mem::size_of::<BOOL>() as u32,
+            );
 
             if !SetWindowSubclass(hwnd, Some(overlay_subclass_proc), SUBCLASS_ID, 0).as_bool() {
                 return Err("SetWindowSubclass failed".to_string());
