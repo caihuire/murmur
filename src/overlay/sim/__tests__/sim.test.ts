@@ -1,0 +1,268 @@
+import { describe, expect, it } from 'vitest';
+import type { AudioFrame } from '../../../shared/types.ts';
+import { SpatialHash3D } from '../spatialHash.ts';
+import { AttractorSystem } from '../attractors.ts';
+import { FlockSimulation } from '../flock.ts';
+
+function makeAudio(overrides: Partial<AudioFrame> = {}): AudioFrame {
+  return {
+    bass: 0,
+    mid: 0,
+    high: 0,
+    energy: 0,
+    beat: 0,
+    isSilent: false,
+    captureEpochMs: 0,
+    ...overrides,
+  };
+}
+
+describe('SpatialHash3D', () => {
+  it('finds sorted approximate nearest 7 neighbors excluding self across 200 distributed birds', () => {
+    const count = 200;
+    const hash = new SpatialHash3D(count, 8.0);
+    const xs = new Float32Array(count);
+    const ys = new Float32Array(count);
+    const zs = new Float32Array(count);
+
+    for (let i = 0; i < count; i++) {
+      // Deterministic distributed points in [-30, 30]^3
+      xs[i] = ((i * 37) % 61) - 30;
+      ys[i] = ((i * 53) % 61) - 30;
+      zs[i] = ((i * 71) % 61) - 30;
+      hash.insert(i, xs[i], ys[i], zs[i]);
+    }
+
+    const outIds = new Int32Array(7);
+    const selfId = 42;
+    const found = hash.queryApproximateNearest(
+      xs[selfId],
+      ys[selfId],
+      zs[selfId],
+      selfId,
+      24,
+      7,
+      outIds,
+    );
+
+    expect(found).toBeGreaterThan(0);
+    expect(found).toBeLessThanOrEqual(7);
+    expect(hash.lastCandidatesInspected).toBeLessThanOrEqual(24);
+
+    let prevDistSq = -1;
+    const seen = new Set<number>();
+    for (let j = 0; j < found; j++) {
+      const id = outIds[j];
+      expect(id).not.toBe(selfId);
+      expect(id).toBeGreaterThanOrEqual(0);
+      expect(id).toBeLessThan(count);
+      expect(seen.has(id)).toBe(false);
+      seen.add(id);
+
+      const dx = xs[id] - xs[selfId];
+      const dy = ys[id] - ys[selfId];
+      const dz = zs[id] - zs[selfId];
+      const d2 = dx * dx + dy * dy + dz * dz;
+      expect(d2).toBeGreaterThanOrEqual(prevDistSq);
+      // Within 3x3x3 neighborhood of 8-unit cells -> max distance <= sqrt(3)*16 < 28
+      expect(Math.sqrt(d2)).toBeLessThanOrEqual(28);
+      prevDistSq = d2;
+    }
+  });
+
+  it('caps inspected candidates to maxCandidates (24) in a single dense cell of 200 birds', () => {
+    const count = 200;
+    const hash = new SpatialHash3D(count, 10.0);
+    const xs = new Float32Array(count);
+    const ys = new Float32Array(count);
+    const zs = new Float32Array(count);
+
+    for (let i = 0; i < count; i++) {
+      // All within [0.1, 4.9]^3 -> exact same cell (0, 0, 0)
+      xs[i] = 0.1 + ((i * 13) % 48) * 0.1;
+      ys[i] = 0.1 + ((i * 29) % 48) * 0.1;
+      zs[i] = 0.1 + ((i * 41) % 48) * 0.1;
+      hash.insert(i, xs[i], ys[i], zs[i]);
+    }
+
+    const outIds = new Int32Array(7);
+    const found = hash.queryApproximateNearest(xs[0], ys[0], zs[0], 0, 24, 7, outIds);
+
+    expect(found).toBe(7);
+    expect(hash.lastCandidatesInspected).toBeLessThanOrEqual(24);
+    expect(hash.lastCandidatesInspected).toBeGreaterThan(0);
+
+    let prevDistSq = -1;
+    for (let j = 0; j < found; j++) {
+      const id = outIds[j];
+      expect(id).not.toBe(0);
+      const dx = xs[id] - xs[0];
+      const dy = ys[id] - ys[0];
+      const dz = zs[id] - zs[0];
+      const d2 = dx * dx + dy * dy + dz * dz;
+      expect(d2).toBeGreaterThanOrEqual(prevDistSq);
+      prevDistSq = d2;
+    }
+  });
+
+  it('clears all entries on clear()', () => {
+    const hash = new SpatialHash3D(16, 8.0);
+    hash.insert(0, 1, 2, 3);
+    hash.insert(1, 1.5, 2, 3);
+    hash.clear();
+
+    const outIds = new Int32Array(7);
+    const found = hash.queryApproximateNearest(1, 2, 3, 0, 24, 7, outIds);
+    expect(found).toBe(0);
+  });
+});
+
+describe('AttractorSystem', () => {
+  it('morphs smoothly across calm/drift, mid/ribbon, and high-bass/split-vortex regimes', () => {
+    const attractors = new AttractorSystem();
+    const dt = 1 / 60;
+
+    // 1. Calm / low energy -> orbital drift dominates
+    const calmAudio = makeAudio({ bass: 0.05, mid: 0.05, high: 0.05, energy: 0.06 });
+    let state = attractors.update(dt, calmAudio, 1.0);
+    for (let i = 0; i < 120; i++) {
+      state = attractors.update(dt, calmAudio, 1.0);
+    }
+    expect(state.driftWeight).toBeGreaterThan(0.6);
+    expect(state.driftWeight).toBeGreaterThan(state.ribbonWeight);
+    expect(state.driftWeight).toBeGreaterThan(state.vortexSplitWeight);
+
+    // 2. Mid-dominant -> sweeping 3D figure-8 ribbon dominates, with bounded per-frame change
+    const midAudio = makeAudio({ bass: 0.15, mid: 0.9, high: 0.25, energy: 0.55 });
+    let prevRibbon = state.ribbonWeight;
+    for (let i = 0; i < 120; i++) {
+      state = attractors.update(dt, midAudio, 1.0);
+      expect(Math.abs(state.ribbonWeight - prevRibbon)).toBeLessThan(0.1);
+      prevRibbon = state.ribbonWeight;
+    }
+    expect(state.ribbonWeight).toBeGreaterThan(0.55);
+    expect(state.ribbonWeight).toBeGreaterThan(state.driftWeight);
+    expect(state.ribbonWeight).toBeGreaterThan(state.vortexSplitWeight);
+
+    // 3. High bass / energetic chorus -> dual counter-orbiting vortex split dominates
+    const bassAudio = makeAudio({ bass: 0.95, mid: 0.35, high: 0.45, energy: 0.9, beat: 0.8 });
+    let prevVortex = state.vortexSplitWeight;
+    for (let i = 0; i < 120; i++) {
+      state = attractors.update(dt, bassAudio, 1.0);
+      expect(Math.abs(state.vortexSplitWeight - prevVortex)).toBeLessThan(0.1);
+      prevVortex = state.vortexSplitWeight;
+    }
+    expect(state.vortexSplitWeight).toBeGreaterThan(0.55);
+    expect(state.vortexSplitWeight).toBeGreaterThan(state.driftWeight);
+
+    // Dual vortices should diverge primary and secondary targets
+    const dx = state.primary.x - state.secondary.x;
+    const dy = state.primary.y - state.secondary.y;
+    const dz = state.primary.z - state.secondary.z;
+    const sep = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    expect(sep).toBeGreaterThan(5.0);
+    expect(Number.isFinite(sep)).toBe(true);
+  });
+});
+
+describe('FlockSimulation', () => {
+  function assertFiniteAndBounded(sim: FlockSimulation) {
+    const n = sim.count;
+    for (let i = 0; i < n; i++) {
+      const i3 = i * 3;
+      const x = sim.pos[i3];
+      const y = sim.pos[i3 + 1];
+      const z = sim.pos[i3 + 2];
+      const vx = sim.vel[i3];
+      const vy = sim.vel[i3 + 1];
+      const vz = sim.vel[i3 + 2];
+
+      expect(Number.isFinite(x)).toBe(true);
+      expect(Number.isFinite(y)).toBe(true);
+      expect(Number.isFinite(z)).toBe(true);
+      expect(Number.isFinite(vx)).toBe(true);
+      expect(Number.isFinite(vy)).toBe(true);
+      expect(Number.isFinite(vz)).toBe(true);
+      expect(Number.isFinite(sim.bank[i])).toBe(true);
+      expect(Number.isFinite(sim.flapPhase[i])).toBe(true);
+      expect(Number.isFinite(sim.glideBlend[i])).toBe(true);
+
+      // Arena bounds & speed limits
+      expect(Math.abs(x)).toBeLessThanOrEqual(140);
+      expect(Math.abs(y)).toBeLessThanOrEqual(85);
+      expect(Math.abs(z)).toBeLessThanOrEqual(90);
+
+      const speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
+      expect(speed).toBeGreaterThan(1.0);
+      expect(speed).toBeLessThanOrEqual(50.0);
+      expect(Math.abs(sim.bank[i])).toBeLessThanOrEqual(1.6);
+    }
+  }
+
+  it('stays finite and bounded over 120 steps at 1,500 birds across silent, calm, and beat=1.0 frames', () => {
+    const sim = new FlockSimulation(3500);
+    sim.setCount(1500);
+    expect(sim.count).toBe(1500);
+
+    const dt = 1 / 60;
+    const silent = makeAudio({ isSilent: true });
+    const calm = makeAudio({ bass: 0.2, mid: 0.3, high: 0.15, energy: 0.22, beat: 0.0 });
+    const beatHit = makeAudio({ bass: 0.92, mid: 0.65, high: 0.7, energy: 0.9, beat: 1.0 });
+
+    for (let f = 0; f < 40; f++) {
+      sim.step(dt, silent, 1.0, 'glide');
+    }
+    assertFiniteAndBounded(sim);
+
+    for (let f = 0; f < 40; f++) {
+      sim.step(dt, calm, 1.0, 'fade');
+    }
+    assertFiniteAndBounded(sim);
+
+    for (let f = 0; f < 40; f++) {
+      sim.step(dt, f % 10 === 0 ? beatHit : calm, 1.5, 'fade');
+    }
+    assertFiniteAndBounded(sim);
+  });
+
+  it('stays finite and bounded over 60 steps at 3,500 birds (max flock size)', () => {
+    const sim = new FlockSimulation(3500);
+    sim.setCount(3500);
+    expect(sim.count).toBe(3500);
+
+    const dt = 1 / 60;
+    const energetic = makeAudio({ bass: 0.85, mid: 0.75, high: 0.8, energy: 0.88, beat: 0.9 });
+
+    for (let f = 0; f < 60; f++) {
+      sim.step(dt, energetic, 1.2, 'fade');
+    }
+    assertFiniteAndBounded(sim);
+  });
+
+  it('fades visibilityAlpha to 0.0 within ~2s on silenceBehavior=fade and recovers when active, while glide keeps visibilityAlpha > 0', () => {
+    const sim = new FlockSimulation(3500);
+    sim.setCount(600);
+    const dt = 1 / 60;
+
+    const silent = makeAudio({ isSilent: true });
+    const active = makeAudio({ bass: 0.4, mid: 0.5, high: 0.3, energy: 0.45, isSilent: false });
+
+    // 2.0 seconds of silence in 'fade' mode -> drops smoothly to 0.0
+    for (let f = 0; f < 120; f++) {
+      sim.step(dt, silent, 1.0, 'fade');
+    }
+    expect(sim.visibilityAlpha).toBeCloseTo(0.0, 2);
+
+    // 1.5 seconds of active audio -> recovers toward 1.0
+    for (let f = 0; f < 90; f++) {
+      sim.step(dt, active, 1.0, 'fade');
+    }
+    expect(sim.visibilityAlpha).toBeGreaterThan(0.9);
+
+    // 2.5 seconds of silence in 'glide' mode -> stays visible (> 0)
+    for (let f = 0; f < 150; f++) {
+      sim.step(dt, silent, 1.0, 'glide');
+    }
+    expect(sim.visibilityAlpha).toBeGreaterThan(0.9);
+  });
+});

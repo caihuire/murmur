@@ -1,0 +1,179 @@
+// Zero-allocation 3D spatial hash with bounded approximate nearest-neighbor query.
+// Pure TypeScript math — zero Three.js or DOM dependencies.
+
+// 27 adjacent cell offsets ordered by squared distance from origin (center cell first).
+const CELL_OFFSETS = new Int8Array([
+  0, 0, 0,
+  1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1,
+  1, 1, 0, 1, -1, 0, -1, 1, 0, -1, -1, 0,
+  1, 0, 1, 1, 0, -1, -1, 0, 1, -1, 0, -1,
+  0, 1, 1, 0, 1, -1, 0, -1, 1, 0, -1, -1,
+  1, 1, 1, 1, 1, -1, 1, -1, 1, 1, -1, -1,
+  -1, 1, 1, -1, 1, -1, -1, -1, 1, -1, -1, -1,
+]);
+
+const MAX_SCRATCH_K = 64;
+
+function nextPowerOfTwo(n: number): number {
+  let p = 1;
+  while (p < n) p <<= 1;
+  return p;
+}
+
+export class SpatialHash3D {
+  public readonly maxEntities: number;
+  public readonly cellSize: number;
+  private readonly invCellSize: number;
+  private readonly tableMask: number;
+
+  private readonly cellHead: Int32Array;
+  private readonly next: Int32Array;
+  private readonly px: Float32Array;
+  private readonly py: Float32Array;
+  private readonly pz: Float32Array;
+  private readonly cellX: Int16Array;
+  private readonly cellY: Int16Array;
+  private readonly cellZ: Int16Array;
+  private readonly candDistSq: Float32Array;
+
+  public lastCandidatesInspected = 0;
+
+  constructor(maxEntities = 3500, cellSize = 6.5, minTableSize = 16384) {
+    this.maxEntities = maxEntities;
+    this.cellSize = cellSize;
+    this.invCellSize = 1.0 / cellSize;
+
+    const tableSize = nextPowerOfTwo(Math.max(64, minTableSize));
+    this.tableMask = tableSize - 1;
+
+    this.cellHead = new Int32Array(tableSize);
+    this.cellHead.fill(-1);
+    this.next = new Int32Array(maxEntities);
+    this.next.fill(-1);
+
+    this.px = new Float32Array(maxEntities);
+    this.py = new Float32Array(maxEntities);
+    this.pz = new Float32Array(maxEntities);
+    this.cellX = new Int16Array(maxEntities);
+    this.cellY = new Int16Array(maxEntities);
+    this.cellZ = new Int16Array(maxEntities);
+    this.candDistSq = new Float32Array(MAX_SCRATCH_K);
+  }
+
+  public clear(): void {
+    this.cellHead.fill(-1);
+    this.lastCandidatesInspected = 0;
+  }
+
+  public insert(id: number, x: number, y: number, z: number): void {
+    if (id < 0 || id >= this.maxEntities) return;
+
+    const cx = Math.floor(x * this.invCellSize) | 0;
+    const cy = Math.floor(y * this.invCellSize) | 0;
+    const cz = Math.floor(z * this.invCellSize) | 0;
+
+    this.px[id] = x;
+    this.py[id] = y;
+    this.pz[id] = z;
+    this.cellX[id] = cx;
+    this.cellY[id] = cy;
+    this.cellZ[id] = cz;
+
+    const hash =
+      (Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663) ^ Math.imul(cz, 83492791)) &
+      this.tableMask;
+
+    this.next[id] = this.cellHead[hash];
+    this.cellHead[hash] = id;
+  }
+
+  public queryApproximateNearest(
+    x: number,
+    y: number,
+    z: number,
+    selfId: number,
+    maxCandidates: number,
+    k: number,
+    outIds: Int32Array,
+  ): number {
+    const targetK = Math.min(k, outIds.length, MAX_SCRATCH_K);
+    if (targetK <= 0 || maxCandidates <= 0) {
+      this.lastCandidatesInspected = 0;
+      return 0;
+    }
+
+    const baseCx = Math.floor(x * this.invCellSize) | 0;
+    const baseCy = Math.floor(y * this.invCellSize) | 0;
+    const baseCz = Math.floor(z * this.invCellSize) | 0;
+
+    const cellHead = this.cellHead;
+    const next = this.next;
+    const px = this.px;
+    const py = this.py;
+    const pz = this.pz;
+    const cellX = this.cellX;
+    const cellY = this.cellY;
+    const cellZ = this.cellZ;
+    const candDistSq = this.candDistSq;
+    const mask = this.tableMask;
+
+    let found = 0;
+    let inspected = 0;
+
+    for (let o = 0; o < 81; o += 3) {
+      const ncx = (baseCx + CELL_OFFSETS[o]) | 0;
+      const ncy = (baseCy + CELL_OFFSETS[o + 1]) | 0;
+      const ncz = (baseCz + CELL_OFFSETS[o + 2]) | 0;
+
+      const hash =
+        (Math.imul(ncx, 73856093) ^ Math.imul(ncy, 19349663) ^ Math.imul(ncz, 83492791)) & mask;
+
+      let id = cellHead[hash];
+      while (id !== -1) {
+        if (
+          id !== selfId &&
+          cellX[id] === ncx &&
+          cellY[id] === ncy &&
+          cellZ[id] === ncz
+        ) {
+          inspected++;
+
+          const dx = px[id] - x;
+          const dy = py[id] - y;
+          const dz = pz[id] - z;
+          const d2 = dx * dx + dy * dy + dz * dz;
+
+          if (found < targetK) {
+            let pos = found;
+            while (pos > 0 && candDistSq[pos - 1] > d2) {
+              candDistSq[pos] = candDistSq[pos - 1];
+              outIds[pos] = outIds[pos - 1];
+              pos--;
+            }
+            candDistSq[pos] = d2;
+            outIds[pos] = id;
+            found++;
+          } else if (d2 < candDistSq[targetK - 1]) {
+            let pos = targetK - 1;
+            while (pos > 0 && candDistSq[pos - 1] > d2) {
+              candDistSq[pos] = candDistSq[pos - 1];
+              outIds[pos] = outIds[pos - 1];
+              pos--;
+            }
+            candDistSq[pos] = d2;
+            outIds[pos] = id;
+          }
+
+          if (inspected >= maxCandidates) {
+            this.lastCandidatesInspected = inspected;
+            return found;
+          }
+        }
+        id = next[id];
+      }
+    }
+
+    this.lastCandidatesInspected = inspected;
+    return found;
+  }
+}
