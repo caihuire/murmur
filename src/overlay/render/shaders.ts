@@ -143,20 +143,27 @@ void main() {
 
     // Specular grazing glint when birds bank toward sky light
     vec3 halfVec = normalize(skyDir + V);
-    float spec = pow(max(dot(N, halfVec), 0.0001), 18.0) * 0.35;
+    float spec = pow(max(dot(N, halfVec), 0.0001), 14.0) * 0.45;
+    float wingEdge = smoothstep(0.35, 1.0, vWingSpan);
 
-    // Dark plumage: deep photographic ink-charcoal dusk silhouette with subtle iridescence
-    vec3 darkShadow = vec3(0.020, 0.022, 0.030);
-    vec3 darkLit = vec3(0.085, 0.095, 0.125);
-    vec3 iridHue = mix(vec3(0.14, 0.19, 0.24), vec3(0.22, 0.14, 0.26), vSeed);
-    vec3 darkPlumage = mix(darkShadow, darkLit, skyDiff * 0.72 + hemi * 0.28);
-    darkPlumage += iridHue * (fresnel * 0.22 + spec * 0.30);
+    // Dark plumage: glossy obsidian-to-graphite contrast with crisp silver-sky rim sheen,
+    // subtle starling teal/amethyst iridescence, backlit wingtips, and smoky depth mist.
+    vec3 darkShadow = vec3(0.055, 0.064, 0.088);
+    vec3 darkLit = vec3(0.245, 0.285, 0.355);
+    vec3 iridTint = mix(vec3(0.46, 0.64, 0.76), vec3(0.58, 0.48, 0.72), vSeed);
+    vec3 silverRim = mix(vec3(0.76, 0.82, 0.90), iridTint, 0.42);
+
+    vec3 darkPlumage = mix(darkShadow, darkLit, skyDiff * 0.74 + hemi * 0.26);
+    darkPlumage += silverRim * (fresnel * 0.42 + spec * 0.65);
+    darkPlumage += vec3(0.16, 0.19, 0.24) * wingEdge * (0.28 + 0.45 * fresnel);
+    vec3 darkMist = vec3(0.32, 0.36, 0.44);
+    darkPlumage = mix(darkMist, darkPlumage, mix(0.48, 1.0, vDepthFade));
 
     // Light plumage: soft silver-slate for dark/night wallpapers
     vec3 lightShadow = vec3(0.44, 0.48, 0.56);
     vec3 lightLit = vec3(0.84, 0.88, 0.94);
     vec3 lightPlumage = mix(lightShadow, lightLit, skyDiff * 0.75 + hemi * 0.25);
-    lightPlumage += vec3(0.95, 0.97, 1.0) * (fresnel * 0.28 + spec * 0.40);
+    lightPlumage += vec3(0.95, 0.97, 1.0) * (fresnel * 0.28 + spec * 0.36);
 
     vec3 color = mix(darkPlumage, lightPlumage, clamp(uTint, 0.0, 1.0));
     color = clamp(color, 0.0, 1.0);
