@@ -163,6 +163,74 @@ describe('AttractorSystem', () => {
     expect(sep).toBeGreaterThan(5.0);
     expect(Number.isFinite(sep)).toBe(true);
   });
+
+  it('activates Swooping Wave, Rising Helix, Torus Ring, and Triple Cluster for their coupled moods and nuances', () => {
+    const dt = 1 / 60;
+
+    // 1. Swooping Wave: serene/bright airy flow (high valence, low bass, gentle mid/high)
+    const waveAtt = new AttractorSystem();
+    const waveAudio = makeAudio({
+      bass: 0.12,
+      mid: 0.35,
+      high: 0.45,
+      energy: 0.32,
+      arousal: 0.25,
+      valence: 0.88,
+    });
+    let state = waveAtt.update(dt, waveAudio, 1.0);
+    for (let i = 0; i < 150; i++) state = waveAtt.update(dt, waveAudio, 1.0);
+    expect(state.dominantFormation).toBe('Swooping Wave');
+    expect(state.waveWeight).toBeGreaterThan(0.35);
+
+    // 2. Rising Helix: bright mid-high energetic ascent
+    const helixAtt = new AttractorSystem();
+    const helixAudio = makeAudio({
+      bass: 0.25,
+      mid: 0.72,
+      high: 0.65,
+      energy: 0.65,
+      arousal: 0.68,
+      valence: 0.82,
+    });
+    for (let i = 0; i < 120; i++) state = helixAtt.update(dt, helixAudio, 1.0);
+    expect(state.dominantFormation).toBe('Rising Helix');
+    expect(state.helixWeight).toBeGreaterThan(0.3);
+
+    // 3. Torus Ring: steady balanced bass+mid groove
+    const torusAtt = new AttractorSystem();
+    const torusAudio = makeAudio({
+      bass: 0.58,
+      mid: 0.58,
+      high: 0.22,
+      energy: 0.55,
+      arousal: 0.60,
+      valence: 0.45,
+    });
+    for (let i = 0; i < 150; i++) state = torusAtt.update(dt, torusAudio, 1.0);
+    expect(state.dominantFormation).toBe('Torus Ring');
+    expect(state.torusWeight).toBeGreaterThan(0.3);
+
+    // 4. Triple Cluster: euphoric high-treble + high-arousal climax with 3 diverging targets
+    const tripleAtt = new AttractorSystem();
+    const tripleAudio = makeAudio({
+      bass: 0.55,
+      mid: 0.75,
+      high: 0.92,
+      energy: 0.90,
+      beat: 0.85,
+      arousal: 0.92,
+      valence: 0.90,
+    });
+    for (let i = 0; i < 150; i++) state = tripleAtt.update(dt, tripleAudio, 1.0);
+    expect(state.dominantFormation).toBe('Triple Cluster');
+    expect(state.tripleWeight).toBeGreaterThan(0.35);
+    const d13 = Math.hypot(
+      state.primary.x - state.tertiary.x,
+      state.primary.y - state.tertiary.y,
+      state.primary.z - state.tertiary.z,
+    );
+    expect(d13).toBeGreaterThan(5.0);
+  });
 });
 
 describe('FlockSimulation', () => {

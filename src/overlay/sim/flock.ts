@@ -1,6 +1,7 @@
 import type { AudioFrame } from '../../shared/types.ts';
 import { SpatialHash3D } from './spatialHash.ts';
-import { AttractorSystem } from './attractors.ts';
+import { AttractorSystem, type FormationLabel } from './attractors.ts';
+export type { FormationLabel };
 
 // Pure TypeScript 3D Murmuration Boids simulation engine.
 // Zero Three.js or DOM dependencies; zero per-frame heap allocations.
@@ -35,8 +36,6 @@ export type MoodLabel =
   | 'Intense'
   | 'Energetic'
   | 'Euphoric';
-
-export type FormationLabel = 'Orbital Drift' | 'Figure-8 Ribbon' | 'Dual Vortex';
 
 export interface FlockDiagnostics {
   moodLabel: MoodLabel;
@@ -428,7 +427,7 @@ export class FlockSimulation {
     // Update zero-allocation live diagnostics snapshot for optional on-screen HUD
     const diag = this.diagnostics;
     diag.moodLabel = classifyMood(effArousal, effValence, audio.isSilent);
-    diag.formation = classifyFormation(att.driftWeight, att.ribbonWeight, att.vortexSplitWeight);
+    diag.formation = att.dominantFormation;
     diag.arousal = effArousal;
     diag.valence = effValence;
     diag.activeCount = this.count;
@@ -443,7 +442,10 @@ export class FlockSimulation {
 
     const p1 = att.primary;
     const p2 = att.secondary;
-    const splitActive = att.vortexSplitWeight > 0.12;
+    const p3 = att.tertiary;
+    const tripleActive = att.tripleWeight > 0.18;
+    const dualActive = !tripleActive && (att.vortexSplitWeight > 0.12 || att.helixWeight > 0.22);
+    const torusWeight = att.torusWeight;
     const pullStrength = att.pullStrength;
     const swirlStrength = att.swirlStrength;
     const orbitRadius = att.orbitRadius;
@@ -521,10 +523,22 @@ export class FlockSimulation {
         cohZ = cohZ * invN - z;
       }
 
-      // Target attractor (primary vs secondary counter-orbiting vortex)
-      const useSecondary = splitActive && (i & 1) === 1;
-      const target = useSecondary ? p2 : p1;
-      const swirlSign = useSecondary ? -1.0 : 1.0;
+      // Target attractor (single, dual vortex/double-helix, or triple cluster)
+      let target = p1;
+      let swirlSign = 1.0;
+      if (tripleActive) {
+        const group = i % 3;
+        if (group === 1) {
+          target = p2;
+          swirlSign = -1.0;
+        } else if (group === 2) {
+          target = p3;
+          swirlSign = 1.0;
+        }
+      } else if (dualActive && (i & 1) === 1) {
+        target = p2;
+        swirlSign = -1.0;
+      }
 
       const axOff = target.x - x;
       const ayOff = target.y - y;
@@ -537,16 +551,26 @@ export class FlockSimulation {
       if (distToAtt > 1e-4) {
         const invDist = 1.0 / distToAtt;
         const radialPull = (distToAtt - orbitRadius * 0.45) * 0.055 * pullStrength;
-        attFx = axOff * invDist * radialPull;
-        attFy = ayOff * invDist * radialPull * 1.15;
-        attFz = azOff * invDist * radialPull;
+        const standardWeight = 1.0 - torusWeight * 0.85;
+        attFx = axOff * invDist * radialPull * standardWeight;
+        attFy = ayOff * invDist * radialPull * 1.15 * standardWeight;
+        attFz = azOff * invDist * radialPull * standardWeight;
 
-        // Tangential vortex swirl around Y axis of attractor
+        // Tangential swirl + hollow Torus Ring radial shell when torusWeight is active
         const horizLen = Math.sqrt(axOff * axOff + azOff * azOff);
         if (horizLen > 1e-3) {
           const invH = swirlSign * swirlStrength * 14.0 / horizLen;
           attFx += -azOff * invH;
           attFz += axOff * invH;
+
+          if (torusWeight > 0.05) {
+            // Pull horizontally toward hollow ring radius `orbitRadius` and flatten gently toward ring plane
+            const ringErr = horizLen - orbitRadius;
+            const ringPull = (ringErr * 0.11 * pullStrength * torusWeight) / horizLen;
+            attFx += axOff * ringPull;
+            attFz += azOff * ringPull;
+            attFy += ayOff * 0.14 * pullStrength * torusWeight;
+          }
         }
       }
 
