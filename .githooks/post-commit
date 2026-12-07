@@ -1,0 +1,19 @@
+#!/bin/sh
+set -e
+
+if [ "${SKIP_POST_COMMIT:-0}" = "1" ]; then
+  echo "[post-commit] Skipped (SKIP_POST_COMMIT=1)"
+  exit 0
+fi
+
+echo "[post-commit] Stopping running murmuration-visualizer.exe..."
+powershell.exe -NoProfile -Command "Stop-Process -Name murmuration-visualizer -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 300"
+
+echo "[post-commit] Rebuilding release executable..."
+npm.cmd run tauri build
+
+BRANCH=$(git rev-parse --abbrev-ref HEAD)
+echo "[post-commit] Pushing $BRANCH to origin..."
+git -c http.sslBackend=openssl push origin "$BRANCH"
+
+echo "[post-commit] Done."
