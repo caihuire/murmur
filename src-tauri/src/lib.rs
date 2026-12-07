@@ -2,6 +2,7 @@ pub mod audio;
 pub mod config;
 pub mod window;
 
+use std::sync::{Arc, Mutex};
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem},
@@ -13,6 +14,10 @@ use window::overlay::{configure_overlay_window, set_layer_mode, LayerMode};
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
+            let audio_status = Arc::new(Mutex::new(audio::AudioStatus::default()));
+            app.manage(Arc::clone(&audio_status));
+            audio::start_audio_thread(app.handle().clone(), audio_status);
+
             let overlay = app.get_webview_window("overlay").expect("overlay window");
             configure_overlay_window(&overlay, LayerMode::Desktop)
                 .expect("configure overlay window");
