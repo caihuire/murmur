@@ -77,15 +77,64 @@
       .title-wrap {
         display: flex;
         align-items: center;
-        gap: 7px;
+        gap: 8px;
       }
 
-      .title-mark {
-        width: 8px;
-        height: 8px;
+      .app-icon-wrap {
+        position: relative;
+        width: 20px;
+        height: 20px;
         border-radius: 999px;
-        background: linear-gradient(135deg, #93c5fd, #60a5fa);
-        box-shadow: 0 0 8px rgba(96, 165, 250, 0.55);
+        flex-shrink: 0;
+        transition: box-shadow 180ms var(--ease);
+      }
+
+      .app-icon {
+        display: block;
+        width: 100%;
+        height: 100%;
+        border-radius: 999px;
+        object-fit: cover;
+        transition: opacity 180ms var(--ease), filter 180ms var(--ease);
+      }
+
+      .app-status-pip {
+        position: absolute;
+        right: -1px;
+        bottom: -1px;
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        border: 1.5px solid #181a21;
+        transition: background 180ms var(--ease), box-shadow 180ms var(--ease);
+      }
+
+      .app-icon-wrap[data-state="live"] {
+        box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.35), 0 0 9px rgba(52, 211, 153, 0.25);
+      }
+
+      .app-icon-wrap[data-state="live"] .app-icon {
+        opacity: 1;
+        filter: none;
+      }
+
+      .app-icon-wrap[data-state="live"] .app-status-pip {
+        background: var(--status-green);
+        box-shadow: 0 0 6px rgba(52, 211, 153, 0.8);
+      }
+
+      .app-icon-wrap[data-state="paused"] {
+        box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.28);
+      }
+
+      .app-icon-wrap[data-state="paused"] .app-icon {
+        opacity: 0.55;
+        filter: grayscale(0.75);
+      }
+
+      .app-icon-wrap[data-state="paused"] .app-status-pip {
+        background: var(--status-amber);
+        box-shadow: none;
       }
 
       .title {
@@ -364,7 +413,10 @@
     <main class="popover" aria-label="Murmur Settings">
       <header class="header">
         <div class="title-wrap">
-          <span class="title-mark" aria-hidden="true"></span>
+          <span id="app-icon-status" class="app-icon-wrap" data-state="live" title="Murmur — Live">
+            <img class="app-icon" src="./src-tauri/icons/64x64.png" alt="" aria-hidden="true" />
+            <span class="app-status-pip" aria-hidden="true"></span>
+          </span>
           <h1 class="title">Murmur</h1>
         </div>
         <button id="pause-toggle" type="button" class="pause-btn" aria-pressed="false">

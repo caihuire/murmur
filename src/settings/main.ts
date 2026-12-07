@@ -18,6 +18,7 @@ function getEl<T extends Element>(id: string): T {
   return el as unknown as T;
 }
 
+const appIconStatus = getEl<HTMLSpanElement>('app-icon-status');
 const pauseToggle = getEl<HTMLButtonElement>('pause-toggle');
 const pauseIcon = getEl<SVGSVGElement>('pause-icon');
 const pauseLabel = getEl<HTMLSpanElement>('pause-label');
@@ -102,6 +103,9 @@ function formatSensitivity(value: number): string {
 }
 
 function renderConfig(cfg: AppConfig): void {
+  appIconStatus.dataset.state = cfg.paused ? 'paused' : 'live';
+  appIconStatus.title = cfg.paused ? 'Murmur — Paused' : 'Murmur — Live';
+
   pauseToggle.setAttribute('aria-pressed', String(cfg.paused));
   pauseLabel.textContent = cfg.paused ? 'Resume' : 'Pause';
   pauseIcon.innerHTML = cfg.paused ? PLAY_ICON_PATH : PAUSE_ICON_PATHS;
