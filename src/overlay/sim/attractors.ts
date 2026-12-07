@@ -21,10 +21,20 @@ export type FormationLabel =
   | 'Dual Vortex'
   | 'Triple Cluster';
 
+export const SPINE_SAMPLES = 32;
+// Stride per spine sample: [cx, cy, cz, tx, ty, tz, wx, wy, wz, nx, ny, nz]
+export const SPINE_STRIDE = 12;
+
 export interface AttractorState {
   primary: AttractorTarget;
   secondary: AttractorTarget;
   tertiary: AttractorTarget;
+  /** Pre-allocated 32-sample folded-sheet ribbon spine for primary flock (SPINE_SAMPLES * SPINE_STRIDE floats) */
+  primarySpine: Float32Array;
+  /** Pre-allocated 32-sample folded-sheet ribbon spine for secondary sub-flock (dual vortex / double helix / triple) */
+  secondarySpine: Float32Array;
+  /** Pre-allocated 32-sample folded-sheet ribbon spine for tertiary sub-flock (triple cluster) */
+  tertiarySpine: Float32Array;
   driftWeight: number;
   ribbonWeight: number;
   waveWeight: number;
@@ -80,6 +90,9 @@ export class AttractorSystem {
     primary: { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 },
     secondary: { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 },
     tertiary: { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 },
+    primarySpine: new Float32Array(SPINE_SAMPLES * SPINE_STRIDE),
+    secondarySpine: new Float32Array(SPINE_SAMPLES * SPINE_STRIDE),
+    tertiarySpine: new Float32Array(SPINE_SAMPLES * SPINE_STRIDE),
     driftWeight: 1,
     ribbonWeight: 0,
     waveWeight: 0,
@@ -378,6 +391,278 @@ export class AttractorSystem {
     this.state.orbitRadius =
       26 * wd + 18 * wr + 20 * ww + 12 * wh + (28 + 6 * this.smoothBass) * wt + 11 * wv + 10 * w3;
 
+    // Populate zero-allocation 3D folded-sheet ribbon spines so birds flow along
+    // sweeping, twisting 3D veils (creating crisp dark edge-on ridges & translucent faces).
+    const trailSpan =
+      2.35 * wd + 2.55 * wr + 2.85 * ww + 2.15 * wh + 1.65 * wt + 1.85 * wv + 1.75 * w3;
+    const baseRibbonWidth =
+      (16.5 * wd + 15.0 * wr + 17.5 * ww + 10.5 * wh + 9.5 * wt + 10.0 * wv + 8.5 * w3) *
+      (0.92 + 0.16 * this.smoothValence);
+    const twistRate =
+      2.4 * wd + 3.4 * wr + 2.9 * ww + 3.8 * wh + 2.2 * wt + 3.2 * wv + 3.0 * w3;
+    const archAmp =
+      5.5 * wd + 4.8 * wr + 6.4 * ww + 3.2 * wh + 2.5 * wt + 3.0 * wv + 2.6 * w3;
+
+    this.fillSpine(
+      this.state.primarySpine,
+      0,
+      p,
+      trailSpan,
+      baseRibbonWidth,
+      twistRate,
+      archAmp,
+      moodLiftY,
+      breadthScale,
+      wd,
+      wr,
+      ww,
+      wh,
+      wt,
+      wv,
+      w3,
+    );
+    this.fillSpine(
+      this.state.secondarySpine,
+      1,
+      p,
+      trailSpan,
+      baseRibbonWidth * 0.9,
+      twistRate,
+      archAmp * 0.85,
+      moodLiftY,
+      breadthScale,
+      wd,
+      wr,
+      ww,
+      wh,
+      wt,
+      wv,
+      w3,
+    );
+    this.fillSpine(
+      this.state.tertiarySpine,
+      2,
+      p,
+      trailSpan,
+      baseRibbonWidth * 0.85,
+      twistRate,
+      archAmp * 0.8,
+      moodLiftY,
+      breadthScale,
+      wd,
+      wr,
+      ww,
+      wh,
+      wt,
+      wv,
+      w3,
+    );
+
     return this.state;
+  }
+
+  private sampleFormationPoint(
+    branch: 0 | 1 | 2,
+    ps: number,
+    moodLiftY: number,
+    breadthScale: number,
+    wd: number,
+    wr: number,
+    ww: number,
+    wh: number,
+    wt: number,
+    wv: number,
+    w3: number,
+    out: Float32Array,
+    offset: number,
+  ): void {
+    // 1. Orbital Drift (wide serene billowing arc)
+    const dx = Math.sin(ps * 0.55) * 44 * breadthScale;
+    const dy = Math.sin(ps * 0.37) * 15 + Math.cos(ps * 0.74) * 3.5 + moodLiftY;
+    const dz = Math.cos(ps * 0.55) * 24;
+
+    // 2. Figure-8 Ribbon (sweeping vertical/3D Lissajous veil)
+    const rx = Math.sin(ps * 0.95) * 58 * breadthScale;
+    const ry = Math.sin(ps * 1.9) * 24 + Math.cos(ps * 0.65) * 5 + moodLiftY;
+    const rz = Math.cos(ps * 0.95) * 26;
+
+    // 3. Swooping Wave (graceful undulating curtain across sky)
+    const wx = Math.sin(ps * 0.72) * 64 * breadthScale;
+    const wy = Math.sin(ps * 1.44 + Math.cos(ps * 0.36)) * 22 + 4.0 + moodLiftY * 0.6;
+    const wz = Math.cos(ps * 0.54) * 22;
+
+    // 4. Rising Helix
+    const hAngle = branch === 1 ? ps * 1.85 + Math.PI : ps * 1.85;
+    const hClimb =
+      Math.sin(branch === 1 ? ps * 0.68 + Math.PI * 0.5 : ps * 0.68) * 26 + moodLiftY * 0.5;
+    const hx = Math.cos(hAngle) * 24;
+    const hy = hClimb;
+    const hz = Math.sin(hAngle) * 24;
+
+    // 5. Torus Ring
+    const tx = Math.sin(ps * 0.45) * 12;
+    const ty = Math.cos(ps * 0.62) * 8 + moodLiftY * 0.4;
+    const tz = Math.cos(ps * 0.45) * 10;
+
+    // 6. Dual Vortex
+    const splitOsc = 0.55 + 0.45 * Math.sin(ps * 0.5);
+    let vx: number;
+    let vy: number;
+    let vz: number;
+    if (branch === 1) {
+      vx = 28 * splitOsc + Math.cos(-ps * 1.55 + Math.PI) * 17;
+      vy = Math.sin(-ps * 1.15 + 0.7) * 13 + moodLiftY * 0.5;
+      vz = Math.sin(-ps * 1.55 + Math.PI) * 17;
+    } else {
+      vx = -28 * splitOsc + Math.cos(ps * 1.55) * 17;
+      vy = Math.sin(ps * 1.15) * 13 + moodLiftY * 0.5;
+      vz = Math.sin(ps * 1.55) * 17;
+    }
+
+    // 7. Triple Cluster
+    const tRad = 32 + 8 * Math.sin(ps * 0.65);
+    const tOff = branch === 1 ? (2 * Math.PI) / 3 : branch === 2 ? (4 * Math.PI) / 3 : 0;
+    const t3x = Math.cos(ps * 1.35 + tOff) * tRad;
+    const t3y = Math.sin(ps * 2.02 + tOff) * 16 + moodLiftY * 0.5;
+    const t3z = Math.sin(ps * 1.35 + tOff) * 22;
+
+    out[offset] = wd * dx + wr * rx + ww * wx + wh * hx + wt * tx + wv * vx + w3 * t3x;
+    out[offset + 1] = wd * dy + wr * ry + ww * wy + wh * hy + wt * ty + wv * vy + w3 * t3y;
+    out[offset + 2] = wd * dz + wr * rz + ww * wz + wh * hz + wt * tz + wv * vz + w3 * t3z;
+  }
+
+  private fillSpine(
+    spine: Float32Array,
+    branch: 0 | 1 | 2,
+    p: number,
+    trailSpan: number,
+    baseWidth: number,
+    twistRate: number,
+    archAmp: number,
+    moodLiftY: number,
+    breadthScale: number,
+    wd: number,
+    wr: number,
+    ww: number,
+    wh: number,
+    wt: number,
+    wv: number,
+    w3: number,
+  ): void {
+    const invLast = 1 / (SPINE_SAMPLES - 1);
+    const eps = 0.04;
+
+    // First pass: sample spine center positions along [p - trailSpan, p]
+    for (let k = 0; k < SPINE_SAMPLES; k++) {
+      const u = k * invLast; // 0 = leading edge, 1 = trailing edge
+      const ps = p - u * trailSpan;
+      this.sampleFormationPoint(
+        branch,
+        ps,
+        moodLiftY,
+        breadthScale,
+        wd,
+        wr,
+        ww,
+        wh,
+        wt,
+        wv,
+        w3,
+        spine,
+        k * SPINE_STRIDE,
+      );
+    }
+
+    // Second pass: compute smooth tangent T, twisting ribbon width vector W, and arched normal N
+    for (let k = 0; k < SPINE_SAMPLES; k++) {
+      const base = k * SPINE_STRIDE;
+      const u = k * invLast;
+
+      let tx: number;
+      let ty: number;
+      let tz: number;
+      if (k === 0) {
+        const next = SPINE_STRIDE;
+        tx = spine[base] - spine[next];
+        ty = spine[base + 1] - spine[next + 1];
+        tz = spine[base + 2] - spine[next + 2];
+      } else if (k === SPINE_SAMPLES - 1) {
+        const prev = (k - 1) * SPINE_STRIDE;
+        tx = spine[prev] - spine[base];
+        ty = spine[prev + 1] - spine[base + 1];
+        tz = spine[prev + 2] - spine[base + 2];
+      } else {
+        const prev = (k - 1) * SPINE_STRIDE;
+        const next = (k + 1) * SPINE_STRIDE;
+        tx = spine[prev] - spine[next];
+        ty = spine[prev + 1] - spine[next + 1];
+        tz = spine[prev + 2] - spine[next + 2];
+      }
+
+      const tLen = Math.sqrt(tx * tx + ty * ty + tz * tz);
+      if (tLen > eps) {
+        const invT = 1 / tLen;
+        tx *= invT;
+        ty *= invT;
+        tz *= invT;
+      } else {
+        tx = 1;
+        ty = 0;
+        tz = 0;
+      }
+
+      // Build stable orthonormal frame (B0, N0) around tangent T
+      let refX = 0;
+      let refY = 1;
+      let refZ = 0;
+      if (Math.abs(ty) > 0.94) {
+        refX = 0;
+        refY = 0;
+        refZ = 1;
+      }
+      // B0 = normalize(cross(ref, T))
+      let bx0 = refY * tz - refZ * ty;
+      let by0 = refZ * tx - refX * tz;
+      let bz0 = refX * ty - refY * tx;
+      const bLen = Math.sqrt(bx0 * bx0 + by0 * by0 + bz0 * bz0) || 1;
+      bx0 /= bLen;
+      by0 /= bLen;
+      bz0 /= bLen;
+
+      // N0 = cross(T, B0)
+      const nx0 = ty * bz0 - tz * by0;
+      const ny0 = tz * bx0 - tx * bz0;
+      const nz0 = tx * by0 - ty * bx0;
+
+      // Twist angle along ribbon creates dramatic edge-on dark ridges & broadside translucent veils
+      const twist =
+        u * twistRate + p * 0.42 + Math.sin(u * Math.PI * 2.0 + p * 0.65 + branch * 2.1) * 0.85;
+      const ct = Math.cos(twist);
+      const st = Math.sin(twist);
+
+      // Organic silhouette taper: fuller leading body + graceful trailing mist
+      const env = Math.pow(Math.max(0.0, Math.sin(u * Math.PI)), 0.52);
+      const swell = 0.78 + 0.34 * Math.sin(u * Math.PI * 3.0 - p * 0.8);
+      const width = baseWidth * (0.14 + 0.86 * env) * swell;
+      const arch = archAmp * (0.25 + 0.75 * env);
+
+      const wx = (bx0 * ct + nx0 * st) * width;
+      const wy = (by0 * ct + ny0 * st) * width;
+      const wz = (bz0 * ct + nz0 * st) * width;
+
+      const nx = (nx0 * ct - bx0 * st) * arch;
+      const ny = (ny0 * ct - by0 * st) * arch;
+      const nz = (nz0 * ct - bz0 * st) * arch;
+
+      spine[base + 3] = tx;
+      spine[base + 4] = ty;
+      spine[base + 5] = tz;
+      spine[base + 6] = wx;
+      spine[base + 7] = wy;
+      spine[base + 8] = wz;
+      spine[base + 9] = nx;
+      spine[base + 10] = ny;
+      spine[base + 11] = nz;
+    }
   }
 }

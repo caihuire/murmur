@@ -1,6 +1,11 @@
 import type { AudioFrame } from '../../shared/types.ts';
 import { SpatialHash3D } from './spatialHash.ts';
-import { AttractorSystem, type FormationLabel } from './attractors.ts';
+import {
+  AttractorSystem,
+  SPINE_SAMPLES,
+  SPINE_STRIDE,
+  type FormationLabel,
+} from './attractors.ts';
 export type { FormationLabel };
 
 // Pure TypeScript 3D Murmuration Boids simulation engine.
@@ -18,8 +23,9 @@ const MIN_SPEED = 9.0;
 const MAX_SPEED = 42.0;
 const MAX_BANK = 1.18;
 
-const MAX_NEIGHBOR_CANDIDATES = 24;
-const TOPOLOGICAL_K = 7;
+const MAX_NEIGHBOR_CANDIDATES = 18;
+const DENSE_NEIGHBOR_CANDIDATES = 12;
+const TOPOLOGICAL_K = 6;
 
 function clampFinite(v: number, min: number, max: number, fallback = 0): number {
   return !Number.isFinite(v) ? fallback : v <= min ? min : v >= max ? max : v;
@@ -130,15 +136,30 @@ export class FlockSimulation {
   private readonly waveImpulse: Float32Array;
   private readonly waveDelay: Float32Array;
   private readonly waveDir: Float32Array;
+  private readonly ribbonU: Float32Array;
+  private readonly ribbonV: Float32Array;
+  private readonly ribbonThick: Float32Array;
 
   private simTime = 0;
   private beatCooldown = 0;
   private waveSign = 1;
   private smoothedTargetCount: number;
 
-  constructor(maxBirds = 3500) {
+  // Hybrid cursor interaction state (slow sweep -> swirl, fast sweep -> falcon scatter)
+  private cursorActive = false;
+  private cursorInitialized = false;
+  private cursorX = 0;
+  private cursorY = 0;
+  private prevCursorX = 0;
+  private prevCursorY = 0;
+  private cursorVx = 0;
+  private cursorVy = 0;
+  private cursorSpeed = 0;
+  private cursorActivity = 0;
+
+  constructor(maxBirds = 12000) {
     this.maxBirds = Math.max(1, Math.floor(maxBirds));
-    this.maxCap = Math.min(1500, this.maxBirds);
+    this.maxCap = Math.min(6000, this.maxBirds);
     this.count = this.maxCap;
     this.targetCount = this.maxCap;
     this.smoothedTargetCount = this.maxCap;
@@ -152,12 +173,15 @@ export class FlockSimulation {
     this.bandIndex = new Float32Array(this.maxBirds);
     this.seed = new Float32Array(this.maxBirds);
 
-    this.hash = new SpatialHash3D(this.maxBirds, 6.5, 16384);
+    this.hash = new SpatialHash3D(this.maxBirds, 3.8, 65536);
     this.attractors = new AttractorSystem();
     this.neighborIds = new Int32Array(TOPOLOGICAL_K);
     this.waveImpulse = new Float32Array(this.maxBirds);
     this.waveDelay = new Float32Array(this.maxBirds);
     this.waveDir = new Float32Array(this.maxBirds);
+    this.ribbonU = new Float32Array(this.maxBirds);
+    this.ribbonV = new Float32Array(this.maxBirds);
+    this.ribbonThick = new Float32Array(this.maxBirds);
 
     // Deterministic LCG PRNG so initial flock layout and tests are reproducible
     let rng = 0x5f3759df;
@@ -197,7 +221,31 @@ export class FlockSimulation {
       this.birdAlpha[i] = i < this.count ? 1.0 : 0.0;
       this.bandIndex[i] = i % 3;
       this.seed[i] = nextRand();
+
+      // Persistent folded-sheet coordinates:
+      // u along spine (slight bias toward leading/mid body for organic silhouette),
+      // v across ribbon width (-1..1), thick normal offset (-1..1).
+      this.ribbonU[i] = Math.pow(nextRand(), 0.88);
+      const rv = nextRand() * 2 - 1;
+      this.ribbonV[i] = Math.sign(rv) * Math.pow(Math.abs(rv), 0.86);
+      this.ribbonThick[i] = (nextRand() + nextRand() - 1.0);
     }
+  }
+
+  public setCursor(worldX: number, worldY: number, active: boolean): void {
+    if (!active || !Number.isFinite(worldX) || !Number.isFinite(worldY)) {
+      this.cursorActive = false;
+      this.cursorInitialized = false;
+      return;
+    }
+    this.cursorX = clampFinite(worldX, -HARD_BOUND_X, HARD_BOUND_X, 0);
+    this.cursorY = clampFinite(worldY, -HARD_BOUND_Y, HARD_BOUND_Y, 0);
+    if (!this.cursorInitialized) {
+      this.prevCursorX = this.cursorX;
+      this.prevCursorY = this.cursorY;
+      this.cursorInitialized = true;
+    }
+    this.cursorActive = true;
   }
 
   public setCount(n: number, dynamicFlockSize = false): void {
@@ -448,9 +496,9 @@ export class FlockSimulation {
         );
     const grooveSpeedSurge = effPulse * 6.5 + effBeat * 2.2;
 
-    const sepWeight = 2.1 + 0.35 * effBass;
-    const alignWeight = 1.2 + 1.1 * effMid;
-    const cohWeight = 0.55 + 1.05 * effBass + 0.45 * effEnergy;
+    const sepWeight = 1.45 + 0.25 * effBass;
+    const alignWeight = 2.1 + 1.35 * effMid;
+    const cohWeight = 0.95 + 1.05 * effBass + 0.45 * effEnergy;
     const moodSpeedDelta = (effArousal - 0.35) * 3.5 + (effValence - 0.5) * 2.0;
     const cruiseSpeed =
       audio.isSilent && silenceBehavior === 'glide'
@@ -463,7 +511,7 @@ export class FlockSimulation {
             ),
           );
 
-    const turbAmp = 1.6 + 6.5 * effHigh + 3.0 * effEnergy;
+    const turbAmp = 1.8 + 5.2 * effHigh + 2.6 * effEnergy;
     const baseFlapFreq =
       audio.isSilent && silenceBehavior === 'glide'
         ? 5.8
@@ -491,6 +539,9 @@ export class FlockSimulation {
     const p1 = att.primary;
     const p2 = att.secondary;
     const p3 = att.tertiary;
+    const spine1 = att.primarySpine;
+    const spine2 = att.secondarySpine;
+    const spine3 = att.tertiarySpine;
     const tripleActive = att.tripleWeight > 0.18;
     const dualActive = !tripleActive && (att.vortexSplitWeight > 0.12 || att.helixWeight > 0.22);
     const torusWeight = att.torusWeight;
@@ -498,15 +549,65 @@ export class FlockSimulation {
     const swirlStrength = att.swirlStrength;
     const orbitRadius = att.orbitRadius;
     const simTime = this.simTime;
+    const ribbonU = this.ribbonU;
+    const ribbonV = this.ribbonV;
+    const ribbonThick = this.ribbonThick;
 
     const bankDamp = 1 - Math.exp(-8.5 * h);
     const glideDamp = 1 - Math.exp(-4.5 * h);
     const waveDecay = Math.exp(-6.0 * h);
     const speedRelax = 1 - Math.exp(-3.5 * h);
 
-    const sepRadiusSq = 9.0; // 3.0^2 personal space
+    // Tighter personal space so high-density flocks pack into ink-dark folded ridges
+    const sepRadiusSq = 2.56; // 1.6^2
+    const maxCandidates = n > 6000 ? DENSE_NEIGHBOR_CANDIDATES : MAX_NEIGHBOR_CANDIDATES;
+    const spineMaxIdx = SPINE_SAMPLES - 1;
+    const sheetThickness = 1.35 + 0.85 * effHigh;
+    const sheetPullGain = (0.34 + 0.14 * pullStrength) * (1.0 - torusWeight * 0.72);
+    const flowGain = 0.28 + 0.12 * effEnergy;
+    const uDriftStep = h * (0.045 + 0.035 * effEnergy);
 
-    // 4. Per-bird Boids + attractor + wave integration
+    // Hybrid cursor dynamics: slow movement creates a gentle swirling eddy;
+    // fast sweeps part the flock like a diving peregrine falcon; idle cursor fades out cleanly.
+    const cVelAlpha = 1 - Math.exp(-14.0 * h);
+    const cSpdAlpha = 1 - Math.exp(-8.5 * h);
+    if (this.cursorActive) {
+      const cdx = this.cursorX - this.prevCursorX;
+      const cdy = this.cursorY - this.prevCursorY;
+      this.prevCursorX = this.cursorX;
+      this.prevCursorY = this.cursorY;
+      const movedDist = Math.hypot(cdx, cdy);
+      const instVx = cdx / h;
+      const instVy = cdy / h;
+      this.cursorVx += (instVx - this.cursorVx) * cVelAlpha;
+      this.cursorVy += (instVy - this.cursorVy) * cVelAlpha;
+      const instSpeed = Math.hypot(this.cursorVx, this.cursorVy);
+      this.cursorSpeed += (instSpeed - this.cursorSpeed) * cSpdAlpha;
+      if (movedDist > 0.03) {
+        this.cursorActivity = Math.min(1.0, this.cursorActivity + h * 7.0);
+      } else {
+        this.cursorActivity = Math.max(0.0, this.cursorActivity - h * 0.62);
+      }
+    } else {
+      this.cursorVx *= Math.exp(-10.0 * h);
+      this.cursorVy *= Math.exp(-10.0 * h);
+      this.cursorSpeed *= Math.exp(-8.0 * h);
+      this.cursorActivity = Math.max(0.0, this.cursorActivity - h * 1.8);
+    }
+
+    const curAct = this.cursorActivity;
+    const curX = this.cursorX;
+    const curY = this.cursorY;
+    const curVx = this.cursorVx;
+    const curVy = this.cursorVy;
+    // Smoothstep(30, 82, cursorSpeed): 0 = slow conductor swirl, 1 = fast falcon scatter
+    const fT = clampFinite((this.cursorSpeed - 30.0) / 52.0, 0.0, 1.0, 0.0);
+    const falconBlend = fT * fT * (3.0 - 2.0 * fT);
+    const swirlBlend = 1.0 - falconBlend;
+    const curRadius = 32.0;
+    const curRadiusSq = curRadius * curRadius;
+
+    // 4. Per-bird Boids + folded-sheet ribbon attractor + coherent curl-wave integration
     for (let i = 0; i < n; i++) {
       const i3 = i * 3;
       const x = pos[i3];
@@ -521,7 +622,7 @@ export class FlockSimulation {
         y,
         z,
         i,
-        MAX_NEIGHBOR_CANDIDATES,
+        maxCandidates,
         TOPOLOGICAL_K,
         neighborIds,
       );
@@ -546,7 +647,7 @@ export class FlockSimulation {
           const d2 = dx * dx + dy * dy + dz * dz;
 
           if (d2 < sepRadiusSq && d2 > 1e-5) {
-            const invD2 = 1.0 / Math.max(d2, 0.25);
+            const invD2 = 1.0 / Math.max(d2, 0.22);
             sepX += dx * invD2;
             sepY += dy * invD2;
             sepZ += dz * invD2;
@@ -571,61 +672,96 @@ export class FlockSimulation {
         cohZ = cohZ * invN - z;
       }
 
-      // Target attractor (single, dual vortex/double-helix, or triple cluster)
+      // Select branch spine (single folded veil, dual vortex/double-helix, or triple cluster)
       let target = p1;
+      let spine = spine1;
       let swirlSign = 1.0;
       if (tripleActive) {
         const group = i % 3;
         if (group === 1) {
           target = p2;
+          spine = spine2;
           swirlSign = -1.0;
         } else if (group === 2) {
           target = p3;
+          spine = spine3;
           swirlSign = 1.0;
         }
       } else if (dualActive && (i & 1) === 1) {
         target = p2;
+        spine = spine2;
         swirlSign = -1.0;
       }
 
+      // Advance bird's slot gently along the folded sheet so birds stream organically through the wave
+      let u = ribbonU[i] - uDriftStep * (0.75 + 0.5 * seed[i]);
+      if (u < 0) u += 1.0;
+      ribbonU[i] = u;
+
+      const sPos = u * spineMaxIdx;
+      const sIdx0 = sPos | 0;
+      const sIdx1 = sIdx0 < spineMaxIdx ? sIdx0 + 1 : spineMaxIdx;
+      const sFrac = sPos - sIdx0;
+      const b0 = sIdx0 * SPINE_STRIDE;
+      const b1 = sIdx1 * SPINE_STRIDE;
+
+      const cxS = spine[b0] + (spine[b1] - spine[b0]) * sFrac;
+      const cyS = spine[b0 + 1] + (spine[b1 + 1] - spine[b0 + 1]) * sFrac;
+      const czS = spine[b0 + 2] + (spine[b1 + 2] - spine[b0 + 2]) * sFrac;
+
+      const txS = spine[b0 + 3] + (spine[b1 + 3] - spine[b0 + 3]) * sFrac;
+      const tyS = spine[b0 + 4] + (spine[b1 + 4] - spine[b0 + 4]) * sFrac;
+      const tzS = spine[b0 + 5] + (spine[b1 + 5] - spine[b0 + 5]) * sFrac;
+
+      const wxS = spine[b0 + 6] + (spine[b1 + 6] - spine[b0 + 6]) * sFrac;
+      const wyS = spine[b0 + 7] + (spine[b1 + 7] - spine[b0 + 7]) * sFrac;
+      const wzS = spine[b0 + 8] + (spine[b1 + 8] - spine[b0 + 8]) * sFrac;
+
+      const nxS = spine[b0 + 9] + (spine[b1 + 9] - spine[b0 + 9]) * sFrac;
+      const nyS = spine[b0 + 10] + (spine[b1 + 10] - spine[b0 + 10]) * sFrac;
+      const nzS = spine[b0 + 11] + (spine[b1 + 11] - spine[b0 + 11]) * sFrac;
+
+      // Arched folded-sheet surface point:
+      // center + v * widthVec + (1 - v^2) * archVec + thin normal scatter
+      const rv = ribbonV[i];
+      const archFactor = 1.0 - rv * rv;
+      const thickOff = ribbonThick[i] * sheetThickness;
+      const nLen = Math.sqrt(nxS * nxS + nyS * nyS + nzS * nzS) || 1.0;
+      const invNLen = thickOff / nLen;
+
+      const goalX = cxS + wxS * rv + nxS * archFactor + nxS * invNLen;
+      const goalY = cyS + wyS * rv + nyS * archFactor + nyS * invNLen;
+      const goalZ = czS + wzS * rv + nzS * archFactor + nzS * invNLen;
+
+      // Soft spring pull onto the folded 3D sheet (clamped so birds curve gracefully rather than snapping)
+      const gxOff = goalX - x;
+      const gyOff = goalY - y;
+      const gzOff = goalZ - z;
+      const gDist = Math.sqrt(gxOff * gxOff + gyOff * gyOff + gzOff * gzOff);
+      const clampedPull = gDist > 26.0 ? (26.0 / gDist) * sheetPullGain : sheetPullGain;
+
+      let attFx = gxOff * clampedPull + (txS * cruiseSpeed - vx) * flowGain;
+      let attFy = gyOff * clampedPull + (tyS * cruiseSpeed - vy) * flowGain;
+      let attFz = gzOff * clampedPull + (tzS * cruiseSpeed - vz) * flowGain;
+
+      // Blend in hollow Torus Ring radial shell & swirl when torusWeight or vortex swirl is active
       const axOff = target.x - x;
       const ayOff = target.y - y;
       const azOff = target.z - z;
-      const distToAtt = Math.sqrt(axOff * axOff + ayOff * ayOff + azOff * azOff);
+      const horizLen = Math.sqrt(axOff * axOff + azOff * azOff);
+      if (horizLen > 1e-3) {
+        const swirlScale = swirlSign * swirlStrength * (torusWeight > 0.05 ? 12.0 : 4.2) / horizLen;
+        attFx += -azOff * swirlScale;
+        attFz += axOff * swirlScale;
 
-      let attFx = 0;
-      let attFy = 0;
-      let attFz = 0;
-      if (distToAtt > 1e-4) {
-        const invDist = 1.0 / distToAtt;
-        const radialPull = (distToAtt - orbitRadius * 0.45) * 0.055 * pullStrength;
-        const standardWeight = 1.0 - torusWeight * 0.85;
-        attFx = axOff * invDist * radialPull * standardWeight;
-        attFy = ayOff * invDist * radialPull * 1.15 * standardWeight;
-        attFz = azOff * invDist * radialPull * standardWeight;
-
-        // Tangential swirl + hollow Torus Ring radial shell when torusWeight is active
-        const horizLen = Math.sqrt(axOff * axOff + azOff * azOff);
-        if (horizLen > 1e-3) {
-          const invH = swirlSign * swirlStrength * 14.0 / horizLen;
-          attFx += -azOff * invH;
-          attFz += axOff * invH;
-
-          if (torusWeight > 0.05) {
-            // Pull horizontally toward hollow ring radius `orbitRadius` and flatten gently toward ring plane
-            const ringErr = horizLen - orbitRadius;
-            const ringPull = (ringErr * 0.11 * pullStrength * torusWeight) / horizLen;
-            attFx += axOff * ringPull;
-            attFz += azOff * ringPull;
-            attFy += ayOff * 0.14 * pullStrength * torusWeight;
-          }
+        if (torusWeight > 0.05) {
+          const ringErr = horizLen - orbitRadius;
+          const ringPull = (ringErr * 0.14 * pullStrength * torusWeight) / horizLen;
+          attFx += axOff * ringPull;
+          attFz += azOff * ringPull;
+          attFy += ayOff * 0.16 * pullStrength * torusWeight;
         }
       }
-
-      // Subtle alignment with attractor travel direction
-      attFx += (target.vx - vx) * 0.08;
-      attFy += (target.vy - vy) * 0.08;
-      attFz += (target.vz - vz) * 0.08;
 
       // Propagating beat-wave lateral turn impulse
       let waveFx = 0;
@@ -638,21 +774,31 @@ export class FlockSimulation {
         } else {
           const hSpd = Math.sqrt(vx * vx + vz * vz);
           if (hSpd > 1e-3) {
-            const wScale = (wi * 36.0 * waveDir[i]) / hSpd;
+            const wScale = (wi * 32.0 * waveDir[i]) / hSpd;
             waveFx = -vz * wScale;
             waveFz = vx * wScale;
-            waveFy = wi * 7.5 * waveDir[i];
+            waveFy = wi * 6.5 * waveDir[i];
           }
           waveImpulse[i] = wi * waveDecay;
         }
       }
 
-      // High-frequency micro-turbulence (smooth deterministic trigonometric field)
+      // Spatially coherent 3D curl-like wind field so neighboring birds billow & fold together
       const s = seed[i];
+      const fx = x * 0.042 + simTime * 0.55;
+      const fy = y * 0.048 - simTime * 0.42;
+      const fz = z * 0.042 + simTime * 0.38;
+      const micro = 0.14 * turbAmp;
       const phaseSeed = s * 43.17;
-      const turbX = Math.sin(simTime * 5.3 + phaseSeed) * turbAmp;
-      const turbY = Math.cos(simTime * 4.7 + phaseSeed * 1.3) * turbAmp * 0.7;
-      const turbZ = Math.sin(simTime * 6.1 + phaseSeed * 0.7) * turbAmp;
+      const turbX =
+        (Math.sin(fy + Math.cos(fz * 1.1)) - Math.cos(fz * 0.9 + fx * 0.5)) * turbAmp * 0.65 +
+        Math.sin(simTime * 4.1 + phaseSeed) * micro;
+      const turbY =
+        (Math.sin(fz + Math.cos(fx * 1.1)) - Math.cos(fx * 0.9 + fy * 0.5)) * turbAmp * 0.48 +
+        Math.cos(simTime * 3.7 + phaseSeed * 1.3) * micro * 0.7;
+      const turbZ =
+        (Math.sin(fx + Math.cos(fy * 1.1)) - Math.cos(fy * 0.9 + fz * 0.5)) * turbAmp * 0.65 +
+        Math.sin(simTime * 4.5 + phaseSeed * 0.7) * micro;
 
       // Soft arena containment bounds
       let bndFx = 0;
@@ -674,9 +820,49 @@ export class FlockSimulation {
         bndFy += 6.5;
       }
 
-      const accX = sepX * sepWeight * 16.0 + aliX * alignWeight + cohX * cohWeight * 0.5 + attFx + waveFx + turbX + bndFx;
-      const accY = sepY * sepWeight * 16.0 + aliY * alignWeight + cohY * cohWeight * 0.5 + attFy + waveFy + turbY + bndFy;
-      const accZ = sepZ * sepWeight * 16.0 + aliZ * alignWeight + cohZ * cohWeight * 0.5 + attFz + waveFz + turbZ + bndFz;
+      // Hybrid cursor force (slow -> gentle conductor swirl; fast -> falcon parting wave)
+      let curFx = 0;
+      let curFy = 0;
+      let curFz = 0;
+      if (curAct > 0.005) {
+        const dxC = x - curX;
+        const dyC = y - curY;
+        const dzC = z;
+        // Soft Z-cylinder weighting so pointer interacts across visual flock depth layers
+        const dSqC = dxC * dxC + dyC * dyC + dzC * dzC * 0.22;
+        if (dSqC < curRadiusSq && dSqC > 1e-4) {
+          const distC = Math.sqrt(dSqC);
+          const falloff = 1.0 - distC / curRadius;
+          const falloff2 = falloff * falloff;
+          const invDistC = 1.0 / distC;
+          const rxC = dxC * invDistC;
+          const ryC = dyC * invDistC;
+          const rzC = (dzC * 0.45) * invDistC;
+
+          // Slow mode: tangential vortex swirl + gentle inward pull + subtle pointer drift
+          if (swirlBlend > 0.01) {
+            const sw = curAct * swirlBlend * falloff;
+            const tangX = -ryC;
+            const tangY = rxC;
+            const radialPull = (distC - 9.0) * 0.08;
+            curFx += (tangX * 26.0 - rxC * radialPull * 18.0 + curVx * 0.22) * sw;
+            curFy += (tangY * 26.0 - ryC * radialPull * 18.0 + curVy * 0.22) * sw;
+            curFz += (-rzC * 12.0) * sw;
+          }
+
+          // Fast mode: crisp peregrine falcon dive repulsion & parting wave
+          if (falconBlend > 0.01) {
+            const fc = curAct * falconBlend * (falloff2 * 95.0 + falloff * 24.0);
+            curFx += rxC * fc;
+            curFy += ryC * fc;
+            curFz += (rzC * 0.65 + (s - 0.5) * 0.55) * fc;
+          }
+        }
+      }
+
+      const accX = sepX * sepWeight * 8.5 + aliX * alignWeight + cohX * cohWeight * 0.75 + attFx + waveFx + turbX + bndFx + curFx;
+      const accY = sepY * sepWeight * 8.5 + aliY * alignWeight + cohY * cohWeight * 0.75 + attFy + waveFy + turbY + bndFy + curFy;
+      const accZ = sepZ * sepWeight * 8.5 + aliZ * alignWeight + cohZ * cohWeight * 0.75 + attFz + waveFz + turbZ + bndFz + curFz;
 
       let nvx = vx + accX * h;
       let nvy = vy + accY * h;

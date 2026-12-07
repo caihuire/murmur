@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { createStarlingGeometry } from '../starlingGeometry.ts';
+import {
+  createCompactStarlingGeometry,
+  createStarlingGeometry,
+} from '../starlingGeometry.ts';
 import { createMurmurationMaterial } from '../shaders.ts';
 import { writeInstanceMatrices } from '../renderer.ts';
 
@@ -115,6 +118,30 @@ describe('createStarlingGeometry', () => {
 
     geom.dispose();
   });
+
+  it('builds a lightweight 14-triangle compact starling silhouette mesh with valid wing attributes', () => {
+    const geom = createCompactStarlingGeometry();
+    const index = geom.getIndex();
+    expect(index).not.toBeNull();
+    expect(index!.count / 3).toBe(14);
+
+    const pos = geom.getAttribute('position');
+    const span = geom.getAttribute('aWingSpan');
+    const side = geom.getAttribute('aWingSide');
+    const chord = geom.getAttribute('aWingChord');
+    expect(span.count).toBe(pos.count);
+    expect(side.count).toBe(pos.count);
+    expect(chord.count).toBe(pos.count);
+
+    for (let i = 0; i < pos.count; i++) {
+      expect(Number.isFinite(pos.getX(i))).toBe(true);
+      expect(Number.isFinite(pos.getY(i))).toBe(true);
+      expect(Number.isFinite(pos.getZ(i))).toBe(true);
+      expect([-1, 0, 1]).toContain(side.getX(i));
+    }
+
+    geom.dispose();
+  });
 });
 
 describe('createMurmurationMaterial', () => {
@@ -210,6 +237,15 @@ describe('writeInstanceMatrices', () => {
         out[m + 4] * (out[m + 1] * out[m + 10] - out[m + 2] * out[m + 9]) +
         out[m + 8] * (out[m + 1] * out[m + 6] - out[m + 2] * out[m + 5]);
       expect(det).toBeGreaterThan(0);
+    }
+
+    // Custom birdScale multiplier scales basis vectors proportionally
+    const scaledOut = new Float32Array(count * 16);
+    writeInstanceMatrices(count, pos, vel, bank, seed, scaledOut, 0.42);
+    for (let i = 0; i < count; i++) {
+      const m = i * 16;
+      const rLen = Math.hypot(scaledOut[m + 0], scaledOut[m + 1], scaledOut[m + 2]);
+      expect(rLen).toBeCloseTo((0.85 + 0.25 * seed[i]) * 0.42, 4);
     }
   });
 });

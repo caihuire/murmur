@@ -5,13 +5,22 @@ pub mod window;
 
 use audio::AudioStatus;
 use config::{AppConfig, LayerSetting};
+use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use window::overlay::{
-    configure_overlay_window, is_fullscreen_app_active, set_layer_mode, LayerMode,
+    configure_overlay_window, get_cursor_ndc, is_fullscreen_app_active, set_layer_mode, LayerMode,
 };
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CursorPayload {
+    nx: f32,
+    ny: f32,
+    active: bool,
+}
 
 pub struct OcclusionState(pub Arc<AtomicBool>);
 
@@ -122,6 +131,89 @@ fn start_occlusion_poll_thread(app: AppHandle, overlay_hwnd: isize, occlusion: A
         });
 }
 
+fn start_cursor_poll_thread(app: AppHandle, overlay_hwnd: isize, occlusion: Arc<AtomicBool>) {
+    let _ = std::thread::Builder::new()
+        .name("cursor-poll".to_string())
+        .spawn(move || {
+            let mut last_nx = 0.0f32;
+            let mut last_ny = 0.0f32;
+            let mut last_active = false;
+
+            loop {
+                std::thread::sleep(Duration::from_millis(33));
+
+                if occlusion.load(Ordering::Relaxed) {
+                    if last_active {
+                        last_active = false;
+                        let _ = app.emit(
+                            "cursor-move",
+                            CursorPayload {
+                                nx: last_nx,
+                                ny: last_ny,
+                                active: false,
+                            },
+                        );
+                    }
+                    continue;
+                }
+
+                let (paused, enabled) = app
+                    .state::<Mutex<AppConfig>>()
+                    .lock()
+                    .map(|guard| (guard.paused, guard.cursor_interact))
+                    .unwrap_or((false, true));
+
+                if paused || !enabled {
+                    if last_active {
+                        last_active = false;
+                        let _ = app.emit(
+                            "cursor-move",
+                            CursorPayload {
+                                nx: last_nx,
+                                ny: last_ny,
+                                active: false,
+                            },
+                        );
+                    }
+                    continue;
+                }
+
+                match get_cursor_ndc(overlay_hwnd) {
+                    Some((nx, ny)) => {
+                        let moved =
+                            (nx - last_nx).abs() > 0.0012 || (ny - last_ny).abs() > 0.0012;
+                        if !last_active || moved {
+                            last_nx = nx;
+                            last_ny = ny;
+                            last_active = true;
+                            let _ = app.emit(
+                                "cursor-move",
+                                CursorPayload {
+                                    nx,
+                                    ny,
+                                    active: true,
+                                },
+                            );
+                        }
+                    }
+                    None => {
+                        if last_active {
+                            last_active = false;
+                            let _ = app.emit(
+                                "cursor-move",
+                                CursorPayload {
+                                    nx: last_nx,
+                                    ny: last_ny,
+                                    active: false,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        });
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
@@ -148,7 +240,12 @@ pub fn run() {
             tray::attach_settings_window_events(app.handle());
             tray::setup_tray(app.handle(), &initial_config)?;
 
-            start_occlusion_poll_thread(app.handle().clone(), overlay_hwnd, occlusion_flag);
+            start_occlusion_poll_thread(
+                app.handle().clone(),
+                overlay_hwnd,
+                Arc::clone(&occlusion_flag),
+            );
+            start_cursor_poll_thread(app.handle().clone(), overlay_hwnd, occlusion_flag);
 
             Ok(())
         })

@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { type AppConfig, type AudioFrame, DEFAULT_CONFIG } from '../shared/types.ts';
+import { type AppConfig, type AudioFrame, type CursorState, DEFAULT_CONFIG } from '../shared/types.ts';
 import { FlockSimulation } from './sim/flock.ts';
 import { MAX_BIRDS, MurmurationRenderer } from './render/renderer.ts';
 import { OverlayHud } from './hud.ts';
@@ -49,10 +49,17 @@ function clampConfig(cfg: AppConfig): AppConfig {
     flockSize: Number.isFinite(cfg.flockSize)
       ? Math.min(MAX_BIRDS, Math.max(300, Math.round(cfg.flockSize)))
       : DEFAULT_CONFIG.flockSize,
+    birdScale: Number.isFinite(cfg.birdScale)
+      ? Math.min(1.2, Math.max(0.25, cfg.birdScale))
+      : DEFAULT_CONFIG.birdScale,
     dynamicFlockSize:
       typeof cfg.dynamicFlockSize === 'boolean'
         ? cfg.dynamicFlockSize
         : DEFAULT_CONFIG.dynamicFlockSize,
+    cursorInteract:
+      typeof cfg.cursorInteract === 'boolean'
+        ? cfg.cursorInteract
+        : DEFAULT_CONFIG.cursorInteract,
     showHud: typeof cfg.showHud === 'boolean' ? cfg.showHud : DEFAULT_CONFIG.showHud,
     sensitivity: Number.isFinite(cfg.sensitivity)
       ? Math.min(2.5, Math.max(0.3, cfg.sensitivity))
@@ -129,9 +136,26 @@ function ensureLoopRunning(): void {
   }
 }
 
+// Camera frustum half-height at z = 0 (camera at y=2, z=128, fov=45deg)
+const FRUSTUM_HALF_H = 128 * Math.tan((45 * Math.PI) / 360);
+
+function applyCursorNdc(nx: number, ny: number, active: boolean): void {
+  if (!config.cursorInteract || !active) {
+    sim.setCursor(0, 0, false);
+    return;
+  }
+  const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+  const worldX = nx * FRUSTUM_HALF_H * aspect;
+  const worldY = 2.0 + ny * FRUSTUM_HALF_H;
+  sim.setCursor(worldX, worldY, true);
+}
+
 function applyConfig(next: AppConfig): void {
   config = clampConfig(next);
   sim.setCount(config.flockSize, config.dynamicFlockSize);
+  if (!config.cursorInteract) {
+    sim.setCursor(0, 0, false);
+  }
   renderer.updateConfig(config);
   if (canRun()) {
     hud.setVisible(config.showHud);
@@ -222,6 +246,20 @@ window.addEventListener('resize', () => {
   renderer.resize(window.innerWidth, window.innerHeight);
 });
 
+// Fallback pointer listener for non-Tauri browser preview
+window.addEventListener('pointermove', (e) => {
+  if (!config.cursorInteract) return;
+  const w = Math.max(1, window.innerWidth);
+  const h = Math.max(1, window.innerHeight);
+  const nx = (e.clientX / w) * 2 - 1;
+  const ny = 1 - (e.clientY / h) * 2;
+  applyCursorNdc(nx, ny, true);
+});
+
+window.addEventListener('pointerleave', () => {
+  sim.setCursor(0, 0, false);
+});
+
 window.addEventListener('beforeunload', () => {
   haltRendering();
   renderer.dispose();
@@ -259,6 +297,12 @@ async function init(): Promise<void> {
       } else {
         ensureLoopRunning();
       }
+    });
+
+    await listen<CursorState>('cursor-move', (event) => {
+      const payload = event.payload;
+      if (!payload) return;
+      applyCursorNdc(payload.nx, payload.ny, Boolean(payload.active));
     });
   } catch {
     // Non-Tauri browser preview fallback

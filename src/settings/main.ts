@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { type AppConfig, type AudioStatus, DEFAULT_CONFIG } from '../shared/types.ts';
 
-type SegmentedKey = 'visualMode' | 'starlingTint' | 'dynamicFlockSize' | 'showHud' | 'silenceBehavior' | 'layerMode';
+type SegmentedKey = 'visualMode' | 'starlingTint' | 'dynamicFlockSize' | 'cursorInteract' | 'showHud' | 'silenceBehavior' | 'layerMode';
 
 const SLIDER_DEBOUNCE_MS = 50;
 
@@ -35,6 +35,9 @@ const flockLabel = getEl<HTMLSpanElement>('flock-label');
 const flockSlider = getEl<HTMLInputElement>('flock-slider');
 const flockValue = getEl<HTMLSpanElement>('flock-value');
 
+const birdScaleSlider = getEl<HTMLInputElement>('bird-scale-slider');
+const birdScaleValue = getEl<HTMLSpanElement>('bird-scale-value');
+
 const sensitivitySlider = getEl<HTMLInputElement>('sensitivity-slider');
 const sensitivityValue = getEl<HTMLSpanElement>('sensitivity-value');
 
@@ -54,8 +57,13 @@ function clampConfig(cfg: Partial<AppConfig>): AppConfig {
 
   const flockSize =
     typeof cfg.flockSize === 'number' && Number.isFinite(cfg.flockSize)
-      ? Math.min(3500, Math.max(300, Math.round(cfg.flockSize)))
+      ? Math.min(12000, Math.max(300, Math.round(cfg.flockSize)))
       : DEFAULT_CONFIG.flockSize;
+
+  const birdScale =
+    typeof cfg.birdScale === 'number' && Number.isFinite(cfg.birdScale)
+      ? Math.round(Math.min(1.2, Math.max(0.25, cfg.birdScale)) * 100) / 100
+      : DEFAULT_CONFIG.birdScale;
 
   const sensitivity =
     typeof cfg.sensitivity === 'number' && Number.isFinite(cfg.sensitivity)
@@ -69,10 +77,15 @@ function clampConfig(cfg: Partial<AppConfig>): AppConfig {
     starlingTint: cfg.starlingTint === 'light' ? 'light' : 'dark',
     opacity,
     flockSize,
+    birdScale,
     dynamicFlockSize:
       typeof cfg.dynamicFlockSize === 'boolean'
         ? cfg.dynamicFlockSize
         : DEFAULT_CONFIG.dynamicFlockSize,
+    cursorInteract:
+      typeof cfg.cursorInteract === 'boolean'
+        ? cfg.cursorInteract
+        : DEFAULT_CONFIG.cursorInteract,
     showHud: typeof cfg.showHud === 'boolean' ? cfg.showHud : DEFAULT_CONFIG.showHud,
     sensitivity,
     silenceBehavior: cfg.silenceBehavior === 'glide' ? 'glide' : 'fade',
@@ -117,7 +130,11 @@ function renderConfig(cfg: AppConfig): void {
   flockLabel.textContent = cfg.dynamicFlockSize ? 'Max Flock Size' : 'Flock Size';
   flockSlider.value = String(cfg.flockSize);
   flockValue.textContent = cfg.flockSize.toLocaleString('en-US');
-  setSliderFill(flockSlider, cfg.flockSize, 300, 3500);
+  setSliderFill(flockSlider, cfg.flockSize, 300, 12000);
+
+  birdScaleSlider.value = String(cfg.birdScale);
+  birdScaleValue.textContent = formatSensitivity(cfg.birdScale);
+  setSliderFill(birdScaleSlider, cfg.birdScale, 0.25, 1.2);
 
   sensitivitySlider.value = String(cfg.sensitivity);
   sensitivityValue.textContent = formatSensitivity(cfg.sensitivity);
@@ -219,7 +236,10 @@ for (const btn of segButtons) {
     if (!key || !val || btn.disabled) return;
     if (String(currentConfig[key]) === val) return;
 
-    const parsedVal = key === 'dynamicFlockSize' || key === 'showHud' ? val === 'true' : val;
+    const parsedVal =
+      key === 'dynamicFlockSize' || key === 'cursorInteract' || key === 'showHud'
+        ? val === 'true'
+        : val;
     commitConfig({ ...currentConfig, [key]: parsedVal } as AppConfig, true);
   });
 }
@@ -242,6 +262,16 @@ flockSlider.addEventListener('input', () => {
 flockSlider.addEventListener('change', () => {
   const flockSize = Number.parseInt(flockSlider.value, 10);
   commitConfig({ ...currentConfig, flockSize }, true);
+});
+
+birdScaleSlider.addEventListener('input', () => {
+  const birdScale = Number.parseFloat(birdScaleSlider.value);
+  commitConfig({ ...currentConfig, birdScale }, false);
+});
+
+birdScaleSlider.addEventListener('change', () => {
+  const birdScale = Number.parseFloat(birdScaleSlider.value);
+  commitConfig({ ...currentConfig, birdScale }, true);
 });
 
 sensitivitySlider.addEventListener('input', () => {

@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 import { type AppConfig, type AudioFrame, DEFAULT_CONFIG } from '../../shared/types.ts';
 import type { FlockSimulation } from '../sim/flock.ts';
-import { createStarlingGeometry } from './starlingGeometry.ts';
+import {
+  createCompactStarlingGeometry,
+  createStarlingGeometry,
+} from './starlingGeometry.ts';
 import { createMurmurationMaterial, type MurmurationUniforms } from './shaders.ts';
 
-export const MAX_BIRDS = 3500;
+export const MAX_BIRDS = 12000;
 
 /**
  * Writes column-major 4x4 instance matrices directly into `outMatrices`
@@ -17,6 +20,7 @@ export function writeInstanceMatrices(
   bank: Float32Array,
   seed: Float32Array,
   outMatrices: Float32Array,
+  scaleMultiplier = 1.0,
 ): void {
   for (let i = 0; i < count; i++) {
     const i3 = i * 3;
@@ -82,7 +86,7 @@ export function writeInstanceMatrices(
     const uy = uy0 * cb - ry0 * sb;
     const uz = uz0 * cb - rz0 * sb;
 
-    const scale = 0.85 + 0.25 * seed[i];
+    const scale = (0.85 + 0.25 * seed[i]) * scaleMultiplier;
 
     outMatrices[m16 + 0] = rx * scale;
     outMatrices[m16 + 1] = ry * scale;
@@ -110,7 +114,8 @@ export class MurmurationRenderer {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
-  private readonly geometry: THREE.BufferGeometry;
+  private readonly detailedGeometry: THREE.BufferGeometry;
+  private readonly compactGeometry: THREE.BufferGeometry;
   private readonly material: THREE.ShaderMaterial;
   private readonly uniforms: MurmurationUniforms;
   private readonly mesh: THREE.InstancedMesh;
@@ -153,7 +158,8 @@ export class MurmurationRenderer {
     this.camera.position.set(0, 2, 128);
     this.camera.lookAt(0, 0, 0);
 
-    this.geometry = createStarlingGeometry();
+    this.detailedGeometry = createStarlingGeometry();
+    this.compactGeometry = createCompactStarlingGeometry();
 
     this.flapArray = new Float32Array(MAX_BIRDS);
     this.glideArray = new Float32Array(MAX_BIRDS);
@@ -170,16 +176,18 @@ export class MurmurationRenderer {
     this.bandAttr = new THREE.InstancedBufferAttribute(this.bandArray, 1);
     this.seedAttr = new THREE.InstancedBufferAttribute(this.seedArray, 1);
 
-    this.geometry.setAttribute('aFlapPhase', this.flapAttr);
-    this.geometry.setAttribute('aGlideBlend', this.glideAttr);
-    this.geometry.setAttribute('aBirdAlpha', this.birdAlphaAttr);
-    this.geometry.setAttribute('aBandIndex', this.bandAttr);
-    this.geometry.setAttribute('aSeed', this.seedAttr);
+    for (const geom of [this.detailedGeometry, this.compactGeometry]) {
+      geom.setAttribute('aFlapPhase', this.flapAttr);
+      geom.setAttribute('aGlideBlend', this.glideAttr);
+      geom.setAttribute('aBirdAlpha', this.birdAlphaAttr);
+      geom.setAttribute('aBandIndex', this.bandAttr);
+      geom.setAttribute('aSeed', this.seedAttr);
+    }
 
     this.material = createMurmurationMaterial();
     this.uniforms = this.material.uniforms as MurmurationUniforms;
 
-    this.mesh = new THREE.InstancedMesh(this.geometry, this.material, MAX_BIRDS);
+    this.mesh = new THREE.InstancedMesh(this.compactGeometry, this.material, MAX_BIRDS);
     this.mesh.frustumCulled = false;
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.scene.add(this.mesh);
@@ -226,8 +234,22 @@ export class MurmurationRenderer {
       this.syncedSim = sim;
     }
 
+    const useCompact = activeCount > 2500 || this.config.birdScale <= 0.65;
+    const targetGeom = useCompact ? this.compactGeometry : this.detailedGeometry;
+    if (this.mesh.geometry !== targetGeom) {
+      this.mesh.geometry = targetGeom;
+    }
+
     const matrixArray = this.mesh.instanceMatrix.array as Float32Array;
-    writeInstanceMatrices(activeCount, sim.pos, sim.vel, sim.bank, sim.seed, matrixArray);
+    writeInstanceMatrices(
+      activeCount,
+      sim.pos,
+      sim.vel,
+      sim.bank,
+      sim.seed,
+      matrixArray,
+      this.config.birdScale,
+    );
 
     const srcFlap = sim.flapPhase;
     const srcGlide = sim.glideBlend;
@@ -283,7 +305,8 @@ export class MurmurationRenderer {
   }
 
   public dispose(): void {
-    this.geometry.dispose();
+    this.detailedGeometry.dispose();
+    this.compactGeometry.dispose();
     this.material.dispose();
     this.mesh.dispose();
     this.renderer.dispose();

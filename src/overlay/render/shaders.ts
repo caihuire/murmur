@@ -35,6 +35,7 @@ varying float vWingSpan;
 varying float vBandIndex;
 varying float vSeed;
 varying float vBirdAlpha;
+varying float vDepthFade;
 
 void main() {
   vec3 pos = position;
@@ -84,7 +85,10 @@ void main() {
 
   vec4 worldPos = modelMatrix * instMat * vec4(pos, 1.0);
   vWorldNormal = normalize(mat3(modelMatrix) * mat3(instMat) * nLocal);
-  vViewDir = normalize(cameraPosition - worldPos.xyz);
+  vec3 toCam = cameraPosition - worldPos.xyz;
+  float camDist = length(toCam);
+  vViewDir = toCam / max(camDist, 0.0001);
+  vDepthFade = clamp((210.0 - camDist) / 135.0, 0.0, 1.0);
 
   vWingSpan = aWingSpan;
   vBandIndex = aBandIndex;
@@ -114,6 +118,7 @@ varying float vWingSpan;
 varying float vBandIndex;
 varying float vSeed;
 varying float vBirdAlpha;
+varying float vDepthFade;
 
 void main() {
   vec3 N = normalize(vWorldNormal);
@@ -140,12 +145,12 @@ void main() {
     vec3 halfVec = normalize(skyDir + V);
     float spec = pow(max(dot(N, halfVec), 0.0001), 18.0) * 0.35;
 
-    // Dark plumage: deep charcoal with subtle purple-emerald starling iridescence
-    vec3 darkShadow = vec3(0.065, 0.072, 0.095);
-    vec3 darkLit = vec3(0.165, 0.195, 0.255);
-    vec3 iridHue = mix(vec3(0.24, 0.34, 0.42), vec3(0.38, 0.24, 0.45), vSeed);
-    vec3 darkPlumage = mix(darkShadow, darkLit, skyDiff * 0.78 + hemi * 0.22);
-    darkPlumage += iridHue * (fresnel * 0.42 + spec * 0.55);
+    // Dark plumage: deep photographic ink-charcoal dusk silhouette with subtle iridescence
+    vec3 darkShadow = vec3(0.020, 0.022, 0.030);
+    vec3 darkLit = vec3(0.085, 0.095, 0.125);
+    vec3 iridHue = mix(vec3(0.14, 0.19, 0.24), vec3(0.22, 0.14, 0.26), vSeed);
+    vec3 darkPlumage = mix(darkShadow, darkLit, skyDiff * 0.72 + hemi * 0.28);
+    darkPlumage += iridHue * (fresnel * 0.22 + spec * 0.30);
 
     // Light plumage: soft silver-slate for dark/night wallpapers
     vec3 lightShadow = vec3(0.44, 0.48, 0.56);
@@ -156,7 +161,9 @@ void main() {
     vec3 color = mix(darkPlumage, lightPlumage, clamp(uTint, 0.0, 1.0));
     color = clamp(color, 0.0, 1.0);
 
-    gl_FragColor = vec4(color * alphaBase, alphaBase);
+    // Subtle atmospheric depth fade so distant layers soften while foreground ridges stay ink-black
+    float starlingAlpha = alphaBase * mix(0.60, 1.0, vDepthFade);
+    gl_FragColor = vec4(color * starlingAlpha, starlingAlpha);
   } else {
     // --- Mode 1: Luminous Birds ---
     // Palette across frequency bands:

@@ -16,7 +16,8 @@ mod win {
     use std::sync::atomic::Ordering;
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{
-        BOOL, GetLastError, SetLastError, ERROR_SUCCESS, HWND, LPARAM, LRESULT, RECT, WPARAM,
+        BOOL, GetLastError, SetLastError, ERROR_SUCCESS, HWND, LPARAM, LRESULT, POINT, RECT,
+        WPARAM,
     };
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_EXCLUDED_FROM_PEEK};
     use windows::Win32::Graphics::Gdi::{
@@ -27,8 +28,8 @@ mod win {
         QUNS_RUNNING_D3D_FULL_SCREEN,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow, GetWindow,
-        GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, SetWindowLongPtrW,
+        EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
+        GetWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, SetWindowLongPtrW,
         SetWindowPos, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GW_HWNDPREV, HWND_BOTTOM,
         HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_DISPLAYCHANGE,
@@ -345,6 +346,32 @@ mod win {
                 && fg_rect.bottom >= mon.bottom
         }
     }
+
+    pub fn cursor_ndc(overlay_hwnd: isize) -> Option<(f32, f32)> {
+        unsafe {
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_err() {
+                return None;
+            }
+            let mut rect = RECT::default();
+            let got_rect = overlay_hwnd != 0
+                && GetWindowRect(HWND(overlay_hwnd as *mut core::ffi::c_void), &mut rect).is_ok();
+            if !got_rect {
+                rect = primary_monitor_rect();
+            }
+            let w = (rect.right - rect.left) as f32;
+            let h = (rect.bottom - rect.top) as f32;
+            if w <= 1.0 || h <= 1.0 {
+                return None;
+            }
+            if pt.x < rect.left || pt.x > rect.right || pt.y < rect.top || pt.y > rect.bottom {
+                return None;
+            }
+            let nx = ((pt.x - rect.left) as f32 / w) * 2.0 - 1.0;
+            let ny = 1.0 - ((pt.y - rect.top) as f32 / h) * 2.0;
+            Some((nx.clamp(-1.0, 1.0), ny.clamp(-1.0, 1.0)))
+        }
+    }
 }
 
 pub fn configure_overlay_window(window: &WebviewWindow, mode: LayerMode) -> Result<(), String> {
@@ -380,5 +407,17 @@ pub fn is_fullscreen_app_active(overlay_hwnd: isize) -> bool {
     {
         let _ = overlay_hwnd;
         false
+    }
+}
+
+pub fn get_cursor_ndc(overlay_hwnd: isize) -> Option<(f32, f32)> {
+    #[cfg(windows)]
+    {
+        win::cursor_ndc(overlay_hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = overlay_hwnd;
+        None
     }
 }

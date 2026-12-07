@@ -249,3 +249,92 @@ export function createStarlingGeometry(): THREE.BufferGeometry {
 
   return geometry;
 }
+
+/**
+ * Builds a lightweight 14-triangle flapping starling silhouette mesh for high-density
+ * murmurations (up to 12,000 birds at 60 FPS on integrated GPUs).
+ * Uses the exact same vertex attributes (aWingSpan, aWingSide, aWingChord) so the
+ * 2-segment wing-flex vertex shader drives it seamlessly.
+ */
+export function createCompactStarlingGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const wingSpan: number[] = [];
+  const wingSide: number[] = [];
+  const wingChord: number[] = [];
+  const indices: number[] = [];
+
+  const pushVertex = (
+    x: number,
+    y: number,
+    z: number,
+    span: number,
+    side: number,
+    chord: number,
+  ): number => {
+    const idx = positions.length / 3;
+    positions.push(x, y, z);
+    wingSpan.push(span);
+    wingSide.push(side);
+    wingChord.push(chord);
+    return idx;
+  };
+
+  // Sleek diamond body + forked tail (6 tris)
+  const beak = pushVertex(0.0, 0.025, 0.78, 0.0, 0.0, 0.5);
+  const dorsal = pushVertex(0.0, 0.11, 0.08, 0.0, 0.0, 0.5);
+  const belly = pushVertex(0.0, -0.09, 0.05, 0.0, 0.0, 0.5);
+  const leftBody = pushVertex(-0.13, 0.01, 0.08, 0.0, 0.0, 0.5);
+  const rightBody = pushVertex(0.13, 0.01, 0.08, 0.0, 0.0, 0.5);
+  const rump = pushVertex(0.0, 0.008, -0.36, 0.0, 0.0, 0.5);
+  const tailL = pushVertex(-0.18, 0.004, -0.76, 0.0, 0.0, 0.5);
+  const tailMid = pushVertex(0.0, 0.014, -0.66, 0.0, 0.0, 0.5);
+  const tailR = pushVertex(0.18, 0.004, -0.76, 0.0, 0.0, 0.5);
+
+  indices.push(
+    beak, leftBody, dorsal,
+    beak, dorsal, rightBody,
+    beak, belly, leftBody,
+    beak, rightBody, belly,
+    dorsal, leftBody, rump,
+    dorsal, rump, rightBody,
+    rump, tailL, tailMid,
+    rump, tailMid, tailR,
+  );
+
+  // 2-segment wings (3 tris per wing = 6 tris; total 14 tris)
+  const buildWing = (side: -1 | 1): void => {
+    const rootLead = pushVertex(side * 0.10, 0.04, 0.22, 0.0, side, 1.0);
+    const rootTrail = pushVertex(side * 0.10, 0.02, -0.22, 0.0, side, 0.0);
+    const wristLead = pushVertex(side * 0.62, 0.05, 0.25, 0.5, side, 1.0);
+    const wristTrail = pushVertex(side * 0.62, 0.03, -0.15, 0.5, side, 0.0);
+    const tip = pushVertex(side * 1.20, 0.008, -0.22, 1.0, side, 0.5);
+
+    if (side === 1) {
+      indices.push(
+        rootTrail, wristLead, wristTrail,
+        rootTrail, rootLead, wristLead,
+        wristTrail, wristLead, tip,
+      );
+    } else {
+      indices.push(
+        rootTrail, wristTrail, wristLead,
+        rootTrail, wristLead, rootLead,
+        wristTrail, tip, wristLead,
+      );
+    }
+  };
+
+  buildWing(-1);
+  buildWing(1);
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('aWingSpan', new THREE.Float32BufferAttribute(wingSpan, 1));
+  geometry.setAttribute('aWingSide', new THREE.Float32BufferAttribute(wingSide, 1));
+  geometry.setAttribute('aWingChord', new THREE.Float32BufferAttribute(wingChord, 1));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+
+  return geometry;
+}

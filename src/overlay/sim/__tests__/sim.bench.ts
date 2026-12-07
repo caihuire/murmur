@@ -1,4 +1,4 @@
-import { bench, describe } from 'vitest';
+import { describe, test } from 'vitest';
 import type { AudioFrame } from '../../../shared/types.ts';
 import { FlockSimulation } from '../flock.ts';
 
@@ -12,24 +12,27 @@ const audio: AudioFrame = {
   captureEpochMs: 0,
 };
 
-describe('FlockSimulation.step() performance', () => {
-  const sim1500 = new FlockSimulation(3500);
-  sim1500.setCount(1500);
+function warmedSim(count: number): FlockSimulation {
+  const sim = new FlockSimulation(3500);
+  sim.setCount(count);
   for (let i = 0; i < 30; i++) {
-    sim1500.step(1 / 60, audio, 1.0, 'fade');
+    sim.step(1 / 60, audio, 1.0, 'fade');
   }
+  return sim;
+}
 
-  bench('1,500 birds step (target < 4 ms/frame)', () => {
-    sim1500.step(1 / 60, audio, 1.0, 'fade');
+describe('FlockSimulation.step() performance', () => {
+  test('1,500 birds step (target < 4 ms/frame)', async ({ bench }) => {
+    const sim = warmedSim(1500);
+    await bench('1,500 birds step', () => {
+      sim.step(1 / 60, audio, 1.0, 'fade');
+    }).run();
   });
 
-  const sim3500 = new FlockSimulation(3500);
-  sim3500.setCount(3500);
-  for (let i = 0; i < 30; i++) {
-    sim3500.step(1 / 60, audio, 1.0, 'fade');
-  }
-
-  bench('3,500 birds step (target < 10 ms/frame)', () => {
-    sim3500.step(1 / 60, audio, 1.0, 'fade');
+  test('3,500 birds step (target < 10 ms/frame)', async ({ bench }) => {
+    const sim = warmedSim(3500);
+    await bench('3,500 birds step', () => {
+      sim.step(1 / 60, audio, 1.0, 'fade');
+    }).run();
   });
 });

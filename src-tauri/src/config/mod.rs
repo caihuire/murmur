@@ -39,7 +39,9 @@ pub struct AppConfig {
     pub starling_tint: StarlingTint,
     pub opacity: f32,
     pub flock_size: u32,
+    pub bird_scale: f32,
     pub dynamic_flock_size: bool,
+    pub cursor_interact: bool,
     pub show_hud: bool,
     pub sensitivity: f32,
     pub silence_behavior: SilenceBehavior,
@@ -53,8 +55,10 @@ impl Default for AppConfig {
             layer_mode: LayerSetting::Desktop,
             starling_tint: StarlingTint::Dark,
             opacity: 0.92,
-            flock_size: 1500,
+            flock_size: 6000,
+            bird_scale: 0.42,
             dynamic_flock_size: true,
+            cursor_interact: true,
             show_hud: false,
             sensitivity: 1.0,
             silence_behavior: SilenceBehavior::Fade,
@@ -69,7 +73,12 @@ impl AppConfig {
         } else {
             self.opacity.clamp(0.2, 1.0)
         };
-        self.flock_size = self.flock_size.clamp(300, 3500);
+        self.flock_size = self.flock_size.clamp(300, 12000);
+        self.bird_scale = if !self.bird_scale.is_finite() {
+            0.42
+        } else {
+            self.bird_scale.clamp(0.25, 1.20)
+        };
         self.sensitivity = if !self.sensitivity.is_finite() {
             1.0
         } else {
@@ -145,8 +154,10 @@ mod tests {
         assert_eq!(cfg.layer_mode, LayerSetting::Desktop);
         assert_eq!(cfg.starling_tint, StarlingTint::Dark);
         assert!((cfg.opacity - 0.92).abs() < 1e-6);
-        assert_eq!(cfg.flock_size, 1500);
+        assert_eq!(cfg.flock_size, 6000);
+        assert!((cfg.bird_scale - 0.42).abs() < 1e-6);
         assert!(cfg.dynamic_flock_size);
+        assert!(cfg.cursor_interact);
         assert!(!cfg.show_hud);
         assert!((cfg.sensitivity - 1.0).abs() < 1e-6);
         assert_eq!(cfg.silence_behavior, SilenceBehavior::Fade);
@@ -157,32 +168,38 @@ mod tests {
         let mut cfg = AppConfig {
             opacity: 5.0,
             flock_size: 99999,
+            bird_scale: 4.0,
             sensitivity: -2.0,
             ..Default::default()
         };
         cfg.clamp();
         assert_eq!(cfg.opacity, 1.0);
-        assert_eq!(cfg.flock_size, 3500);
+        assert_eq!(cfg.flock_size, 12000);
+        assert!((cfg.bird_scale - 1.20).abs() < 1e-6);
         assert_eq!(cfg.sensitivity, 0.3);
 
         let mut low = AppConfig {
             opacity: 0.0,
             flock_size: 10,
+            bird_scale: 0.01,
             sensitivity: 10.0,
             ..Default::default()
         };
         low.clamp();
         assert_eq!(low.opacity, 0.2);
         assert_eq!(low.flock_size, 300);
+        assert!((low.bird_scale - 0.25).abs() < 1e-6);
         assert_eq!(low.sensitivity, 2.5);
 
         let mut non_finite = AppConfig {
             opacity: f32::NAN,
+            bird_scale: f32::NAN,
             sensitivity: f32::INFINITY,
             ..Default::default()
         };
         non_finite.clamp();
         assert!((non_finite.opacity - 0.92).abs() < 1e-6);
+        assert!((non_finite.bird_scale - 0.42).abs() < 1e-6);
         assert!((non_finite.sensitivity - 1.0).abs() < 1e-6);
 
         let mut neg_inf = AppConfig {
@@ -202,8 +219,10 @@ mod tests {
         assert!(json.contains("\"visualMode\":\"starlings\""));
         assert!(json.contains("\"layerMode\":\"desktop\""));
         assert!(json.contains("\"starlingTint\":\"dark\""));
-        assert!(json.contains("\"flockSize\":1500"));
+        assert!(json.contains("\"flockSize\":6000"));
+        assert!(json.contains("\"birdScale\":0.42"));
         assert!(json.contains("\"dynamicFlockSize\":true"));
+        assert!(json.contains("\"cursorInteract\":true"));
         assert!(json.contains("\"showHud\":false"));
         assert!(json.contains("\"silenceBehavior\":\"fade\""));
         let decoded: AppConfig = serde_json::from_str(&json).unwrap();
@@ -230,7 +249,9 @@ mod tests {
             starling_tint: StarlingTint::Light,
             opacity: 0.55,
             flock_size: 2400,
+            bird_scale: 0.65,
             dynamic_flock_size: false,
+            cursor_interact: false,
             show_hud: true,
             sensitivity: 1.75,
             silence_behavior: SilenceBehavior::Glide,
@@ -280,20 +301,23 @@ mod tests {
             starling_tint: StarlingTint::Light,
             opacity: 0.75,
             flock_size: 300,
+            bird_scale: 0.35,
             dynamic_flock_size: false,
+            cursor_interact: false,
             show_hud: true,
             sensitivity: 2.5,
             silence_behavior: SilenceBehavior::Glide,
         };
         let val = serde_json::to_value(&full).unwrap();
         let obj = val.as_object().unwrap();
-        assert_eq!(obj.len(), 10);
+        assert_eq!(obj.len(), 12);
         assert_eq!(obj.get("paused").unwrap(), true);
         assert_eq!(obj.get("visualMode").unwrap(), "luminous");
         assert_eq!(obj.get("layerMode").unwrap(), "topmost");
         assert_eq!(obj.get("starlingTint").unwrap(), "light");
         assert_eq!(obj.get("flockSize").unwrap(), 300);
         assert_eq!(obj.get("dynamicFlockSize").unwrap(), false);
+        assert_eq!(obj.get("cursorInteract").unwrap(), false);
         assert_eq!(obj.get("showHud").unwrap(), true);
         assert_eq!(obj.get("silenceBehavior").unwrap(), "glide");
     }

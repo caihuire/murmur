@@ -293,7 +293,7 @@ describe('FlockSimulation', () => {
     assertFiniteAndBounded(sim);
   });
 
-  it('stays finite and bounded over 60 steps at 3,500 birds (max flock size)', () => {
+  it('stays finite and bounded over 60 steps at 3,500 birds', () => {
     const sim = new FlockSimulation(3500);
     sim.setCount(3500);
     expect(sim.count).toBe(3500);
@@ -303,6 +303,28 @@ describe('FlockSimulation', () => {
 
     for (let f = 0; f < 60; f++) {
       sim.step(dt, energetic, 1.2, 'fade');
+    }
+    assertFiniteAndBounded(sim);
+  });
+
+  it('stays finite and bounded over 20 steps at 12,000 birds (high-density murmuration cap)', () => {
+    const sim = new FlockSimulation(12000);
+    sim.setCount(12000);
+    expect(sim.count).toBe(12000);
+
+    const dt = 1 / 60;
+    const swooping = makeAudio({
+      bass: 0.35,
+      mid: 0.65,
+      high: 0.55,
+      energy: 0.62,
+      beat: 0.8,
+      arousal: 0.6,
+      valence: 0.72,
+    });
+
+    for (let f = 0; f < 20; f++) {
+      sim.step(dt, swooping, 1.0, 'fade');
     }
     assertFiniteAndBounded(sim);
   });
@@ -481,5 +503,33 @@ describe('FlockSimulation', () => {
     );
     expect(sim.diagnostics.cruiseSpeed).toBeGreaterThan(slowSpeed + 8.0);
     expect(sim.diagnostics.bpm).toBe(165);
+  });
+
+  it('handles hybrid cursor interaction (slow swirl, fast falcon scatter, and clean disable) without instability', () => {
+    const sim = new FlockSimulation(1000);
+    sim.setCount(600);
+    const dt = 1 / 60;
+    const calm = makeAudio({ bass: 0.25, mid: 0.35, high: 0.2, energy: 0.3 });
+
+    // Slow conductor sweep across center
+    for (let f = 0; f < 30; f++) {
+      sim.setCursor(-10 + f * 0.3, Math.sin(f * 0.1) * 4, true);
+      sim.step(dt, calm, 1.0, 'glide');
+    }
+    assertFiniteAndBounded(sim);
+
+    // Fast falcon dive sweep across center
+    for (let f = 0; f < 20; f++) {
+      sim.setCursor(-40 + f * 4.0, -15 + f * 1.5, true);
+      sim.step(dt, calm, 1.0, 'glide');
+    }
+    assertFiniteAndBounded(sim);
+
+    // Disable cursor & verify graceful decay
+    sim.setCursor(0, 0, false);
+    for (let f = 0; f < 20; f++) {
+      sim.step(dt, calm, 1.0, 'glide');
+    }
+    assertFiniteAndBounded(sim);
   });
 });
