@@ -40,6 +40,7 @@ pub struct AppConfig {
     pub opacity: f32,
     pub flock_size: u32,
     pub dynamic_flock_size: bool,
+    pub show_hud: bool,
     pub sensitivity: f32,
     pub silence_behavior: SilenceBehavior,
 }
@@ -54,6 +55,7 @@ impl Default for AppConfig {
             opacity: 0.92,
             flock_size: 1500,
             dynamic_flock_size: true,
+            show_hud: false,
             sensitivity: 1.0,
             silence_behavior: SilenceBehavior::Fade,
         }
@@ -145,6 +147,7 @@ mod tests {
         assert!((cfg.opacity - 0.92).abs() < 1e-6);
         assert_eq!(cfg.flock_size, 1500);
         assert!(cfg.dynamic_flock_size);
+        assert!(!cfg.show_hud);
         assert!((cfg.sensitivity - 1.0).abs() < 1e-6);
         assert_eq!(cfg.silence_behavior, SilenceBehavior::Fade);
     }
@@ -201,6 +204,7 @@ mod tests {
         assert!(json.contains("\"starlingTint\":\"dark\""));
         assert!(json.contains("\"flockSize\":1500"));
         assert!(json.contains("\"dynamicFlockSize\":true"));
+        assert!(json.contains("\"showHud\":false"));
         assert!(json.contains("\"silenceBehavior\":\"fade\""));
         let decoded: AppConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, cfg);
@@ -227,6 +231,7 @@ mod tests {
             opacity: 0.55,
             flock_size: 2400,
             dynamic_flock_size: false,
+            show_hud: true,
             sensitivity: 1.75,
             silence_behavior: SilenceBehavior::Glide,
         };
@@ -276,18 +281,20 @@ mod tests {
             opacity: 0.75,
             flock_size: 300,
             dynamic_flock_size: false,
+            show_hud: true,
             sensitivity: 2.5,
             silence_behavior: SilenceBehavior::Glide,
         };
         let val = serde_json::to_value(&full).unwrap();
         let obj = val.as_object().unwrap();
-        assert_eq!(obj.len(), 9);
+        assert_eq!(obj.len(), 10);
         assert_eq!(obj.get("paused").unwrap(), true);
         assert_eq!(obj.get("visualMode").unwrap(), "luminous");
         assert_eq!(obj.get("layerMode").unwrap(), "topmost");
         assert_eq!(obj.get("starlingTint").unwrap(), "light");
         assert_eq!(obj.get("flockSize").unwrap(), 300);
         assert_eq!(obj.get("dynamicFlockSize").unwrap(), false);
+        assert_eq!(obj.get("showHud").unwrap(), true);
         assert_eq!(obj.get("silenceBehavior").unwrap(), "glide");
     }
 }

@@ -24,12 +24,91 @@ function clampFinite(v: number, min: number, max: number, fallback = 0): number 
   return !Number.isFinite(v) ? fallback : v <= min ? min : v >= max ? max : v;
 }
 
+export type MoodLabel =
+  | 'Silent'
+  | 'Melancholic'
+  | 'Calm'
+  | 'Serene'
+  | 'Moody'
+  | 'Flowing'
+  | 'Uplifting'
+  | 'Intense'
+  | 'Energetic'
+  | 'Euphoric';
+
+export type FormationLabel = 'Orbital Drift' | 'Figure-8 Ribbon' | 'Dual Vortex';
+
+export interface FlockDiagnostics {
+  moodLabel: MoodLabel;
+  formation: FormationLabel;
+  arousal: number;
+  valence: number;
+  activeCount: number;
+  targetCount: number;
+  maxCap: number;
+  dynamicFlockSize: boolean;
+  cruiseSpeed: number;
+  cohesion: number;
+  alignment: number;
+  turbulence: number;
+  flapFreq: number;
+}
+
+export function classifyMood(arousal: number, valence: number, isSilent: boolean): MoodLabel {
+  if (isSilent) return 'Silent';
+  const a = clampFinite(arousal, 0, 1, 0);
+  const v = clampFinite(valence, 0, 1, 0.5);
+  if (a < 0.30) {
+    if (v < 0.44) return 'Melancholic';
+    if (v > 0.62) return 'Serene';
+    return 'Calm';
+  }
+  if (a < 0.64) {
+    if (v < 0.42) return 'Moody';
+    if (v > 0.62) return 'Uplifting';
+    return 'Flowing';
+  }
+  if (v < 0.42) return 'Intense';
+  if (v > 0.62) return 'Euphoric';
+  return 'Energetic';
+}
+
+export function classifyFormation(
+  driftWeight: number,
+  ribbonWeight: number,
+  vortexSplitWeight: number,
+): FormationLabel {
+  if (vortexSplitWeight >= ribbonWeight && vortexSplitWeight >= driftWeight) {
+    return 'Dual Vortex';
+  }
+  if (ribbonWeight >= driftWeight) {
+    return 'Figure-8 Ribbon';
+  }
+  return 'Orbital Drift';
+}
+
 export class FlockSimulation {
   public readonly maxBirds: number;
   public maxCap: number;
   public count: number;
   public targetCount: number;
   public visibilityAlpha = 1.0;
+
+  public readonly diagnostics: FlockDiagnostics = {
+    moodLabel: 'Silent',
+    formation: 'Orbital Drift',
+    arousal: 0,
+    valence: 0.5,
+    activeCount: 1500,
+    targetCount: 1500,
+    maxCap: 1500,
+    dynamicFlockSize: false,
+    cruiseSpeed: 16.5,
+    cohesion: 0.55,
+    alignment: 1.2,
+    turbulence: 1.6,
+    flapFreq: 7.5,
+  };
 
   // Structure-of-Arrays typed buffers consumed by the GPU renderer
   public readonly pos: Float32Array;
@@ -345,6 +424,22 @@ export class FlockSimulation {
         ? 5.8
         : 7.5 + 8.5 * effHigh + 3.5 * effEnergy + 2.0 * effArousal;
     const moodGlideBias = (1.0 - effArousal) * 0.18 + (0.5 - effValence) * 0.14;
+
+    // Update zero-allocation live diagnostics snapshot for optional on-screen HUD
+    const diag = this.diagnostics;
+    diag.moodLabel = classifyMood(effArousal, effValence, audio.isSilent);
+    diag.formation = classifyFormation(att.driftWeight, att.ribbonWeight, att.vortexSplitWeight);
+    diag.arousal = effArousal;
+    diag.valence = effValence;
+    diag.activeCount = this.count;
+    diag.targetCount = this.targetCount;
+    diag.maxCap = cap;
+    diag.dynamicFlockSize = dynamicFlockSize;
+    diag.cruiseSpeed = cruiseSpeed;
+    diag.cohesion = cohWeight;
+    diag.alignment = alignWeight;
+    diag.turbulence = turbAmp;
+    diag.flapFreq = baseFlapFreq;
 
     const p1 = att.primary;
     const p2 = att.secondary;

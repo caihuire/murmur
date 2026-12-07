@@ -24,6 +24,7 @@ export interface AppConfig {
   opacity: number;                    // 0.2..1.0
   flockSize: number;                  // 300..3500 (fixed count, or max cap when dynamicFlockSize is true)
   dynamicFlockSize: boolean;          // smoothly scale active flock size with musical mood
+  showHud: boolean;                   // show compact live mood/movement HUD panel above taskbar
   sensitivity: number;                // 0.3..2.5
   silenceBehavior: 'fade' | 'glide';
 }
@@ -36,6 +37,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   opacity: 0.92,
   flockSize: 1500,
   dynamicFlockSize: true,
+  showHud: false,
   sensitivity: 1.0,
   silenceBehavior: 'fade',
 };

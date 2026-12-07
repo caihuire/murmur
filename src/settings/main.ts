@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { type AppConfig, type AudioStatus, DEFAULT_CONFIG } from '../shared/types.ts';
 
-type SegmentedKey = 'visualMode' | 'starlingTint' | 'dynamicFlockSize' | 'silenceBehavior' | 'layerMode';
+type SegmentedKey = 'visualMode' | 'starlingTint' | 'dynamicFlockSize' | 'showHud' | 'silenceBehavior' | 'layerMode';
 
 const SLIDER_DEBOUNCE_MS = 50;
 
@@ -73,6 +73,7 @@ function clampConfig(cfg: Partial<AppConfig>): AppConfig {
       typeof cfg.dynamicFlockSize === 'boolean'
         ? cfg.dynamicFlockSize
         : DEFAULT_CONFIG.dynamicFlockSize,
+    showHud: typeof cfg.showHud === 'boolean' ? cfg.showHud : DEFAULT_CONFIG.showHud,
     sensitivity,
     silenceBehavior: cfg.silenceBehavior === 'glide' ? 'glide' : 'fade',
   };
@@ -218,7 +219,7 @@ for (const btn of segButtons) {
     if (!key || !val || btn.disabled) return;
     if (String(currentConfig[key]) === val) return;
 
-    const parsedVal = key === 'dynamicFlockSize' ? val === 'true' : val;
+    const parsedVal = key === 'dynamicFlockSize' || key === 'showHud' ? val === 'true' : val;
     commitConfig({ ...currentConfig, [key]: parsedVal } as AppConfig, true);
   });
 }

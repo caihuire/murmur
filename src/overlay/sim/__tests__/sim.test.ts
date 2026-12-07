@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AudioFrame } from '../../../shared/types.ts';
 import { SpatialHash3D } from '../spatialHash.ts';
 import { AttractorSystem } from '../attractors.ts';
-import { FlockSimulation } from '../flock.ts';
+import { classifyFormation, classifyMood, FlockSimulation } from '../flock.ts';
 
 function makeAudio(overrides: Partial<AudioFrame> = {}): AudioFrame {
   return {
@@ -353,5 +353,35 @@ describe('FlockSimulation', () => {
     // 3. Disabling dynamicFlockSize restores fixed maxCap
     sim.step(dt, calmMood, 1.0, 'fade', false);
     expect(sim.count).toBe(1500);
+  });
+
+  it('classifies moods, formations, and populates live diagnostics snapshot cleanly', () => {
+    expect(classifyMood(0.1, 0.2, true)).toBe('Silent');
+    expect(classifyMood(0.1, 0.2, false)).toBe('Melancholic');
+    expect(classifyMood(0.1, 0.8, false)).toBe('Serene');
+    expect(classifyMood(0.85, 0.85, false)).toBe('Euphoric');
+    expect(classifyMood(0.85, 0.2, false)).toBe('Intense');
+
+    expect(classifyFormation(0.7, 0.2, 0.1)).toBe('Orbital Drift');
+    expect(classifyFormation(0.1, 0.7, 0.2)).toBe('Figure-8 Ribbon');
+    expect(classifyFormation(0.1, 0.2, 0.7)).toBe('Dual Vortex');
+
+    const sim = new FlockSimulation(3500);
+    sim.setCount(1500);
+    const euphoric = makeAudio({
+      bass: 0.9,
+      mid: 0.75,
+      high: 0.85,
+      energy: 0.9,
+      arousal: 0.9,
+      valence: 0.85,
+    });
+    for (let i = 0; i < 60; i++) {
+      sim.step(1 / 60, euphoric, 1.0, 'fade', true);
+    }
+    expect(sim.diagnostics.moodLabel).toBe('Euphoric');
+    expect(sim.diagnostics.maxCap).toBe(1500);
+    expect(sim.diagnostics.dynamicFlockSize).toBe(true);
+    expect(sim.diagnostics.cruiseSpeed).toBeGreaterThan(20);
   });
 });

@@ -19,10 +19,203 @@
         height: 100%;
         background: transparent !important;
       }
+
+      /* Compact click-through Live HUD panel right above the taskbar */
+      #hud {
+        position: fixed;
+        left: 50%;
+        bottom: 14px;
+        transform: translateX(-50%);
+        display: none;
+        flex-direction: column;
+        gap: 6px;
+        min-width: 500px;
+        max-width: calc(100vw - 32px);
+        padding: 8px 14px;
+        border-radius: 12px;
+        background: rgba(15, 18, 25, 0.78);
+        backdrop-filter: blur(14px) saturate(140%);
+        -webkit-backdrop-filter: blur(14px) saturate(140%);
+        border: 1px solid rgba(255, 255, 255, 0.13);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+        color: rgba(245, 247, 250, 0.94);
+        font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+        font-size: 11px;
+        line-height: 1.2;
+        font-variant-numeric: tabular-nums;
+        pointer-events: none;
+        user-select: none;
+        -webkit-user-select: none;
+        z-index: 10;
+      }
+
+      #hud.is-visible {
+        display: flex;
+      }
+
+      .hud-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+        flex-wrap: nowrap;
+      }
+
+      .hud-group {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+      }
+
+      .hud-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid rgba(255, 255, 255, 0.11);
+        font-weight: 600;
+        letter-spacing: 0.01em;
+      }
+
+      .hud-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: #60a5fa;
+        box-shadow: 0 0 8px rgba(96, 165, 250, 0.7);
+      }
+
+      .hud-label {
+        color: rgba(214, 222, 235, 0.62);
+        font-weight: 500;
+      }
+
+      .hud-val {
+        color: rgba(245, 247, 250, 0.96);
+        font-weight: 600;
+      }
+
+      .hud-beat {
+        padding: 1px 6px;
+        border-radius: 4px;
+        font-size: 9.5px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        color: rgba(214, 222, 235, 0.4);
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.07);
+        transition: background 90ms ease-out, color 90ms ease-out, border-color 90ms ease-out;
+      }
+
+      .hud-beat.is-hit {
+        color: #fef3c7;
+        background: rgba(251, 191, 36, 0.34);
+        border-color: rgba(251, 191, 36, 0.72);
+        box-shadow: 0 0 10px rgba(251, 191, 36, 0.45);
+      }
+
+      .hud-meters {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .hud-meter {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+
+      .hud-bar-track {
+        width: 44px;
+        height: 4px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.12);
+        overflow: hidden;
+      }
+
+      .hud-bar-fill {
+        height: 100%;
+        width: 0%;
+        border-radius: 999px;
+        background: #60a5fa;
+      }
+
+      .hud-bar-fill.bass { background: #c084fc; }
+      .hud-bar-fill.mid { background: #22d3ee; }
+      .hud-bar-fill.high { background: #fbbf24; }
+      .hud-bar-fill.arousal { background: #fb7185; }
+      .hud-bar-fill.valence { background: #34d399; }
+
+      .hud-divider {
+        width: 1px;
+        height: 12px;
+        background: rgba(255, 255, 255, 0.14);
+      }
     </style>
   </head>
   <body>
     <canvas id="canvas"></canvas>
+
+    <aside id="hud" aria-hidden="true">
+      <div class="hud-row">
+        <div class="hud-group">
+          <span class="hud-pill">
+            <span id="hud-mood-dot" class="hud-dot"></span>
+            <span id="hud-mood">Silent</span>
+          </span>
+          <span class="hud-label">Formation</span>
+          <span id="hud-formation" class="hud-val">Orbital Drift</span>
+        </div>
+
+        <div class="hud-group">
+          <span class="hud-label">Flock</span>
+          <span id="hud-flock" class="hud-val">1,500 / 1,500</span>
+          <span id="hud-beat" class="hud-beat">BEAT</span>
+        </div>
+      </div>
+
+      <div class="hud-row">
+        <div class="hud-meters">
+          <span class="hud-meter">
+            <span class="hud-label">Bass</span>
+            <span class="hud-bar-track"><span id="hud-bar-bass" class="hud-bar-fill bass"></span></span>
+          </span>
+          <span class="hud-meter">
+            <span class="hud-label">Mid</span>
+            <span class="hud-bar-track"><span id="hud-bar-mid" class="hud-bar-fill mid"></span></span>
+          </span>
+          <span class="hud-meter">
+            <span class="hud-label">High</span>
+            <span class="hud-bar-track"><span id="hud-bar-high" class="hud-bar-fill high"></span></span>
+          </span>
+          <span class="hud-divider"></span>
+          <span class="hud-meter">
+            <span class="hud-label">Arousal</span>
+            <span class="hud-bar-track"><span id="hud-bar-arousal" class="hud-bar-fill arousal"></span></span>
+          </span>
+          <span class="hud-meter">
+            <span class="hud-label">Bright</span>
+            <span class="hud-bar-track"><span id="hud-bar-valence" class="hud-bar-fill valence"></span></span>
+          </span>
+        </div>
+
+        <div class="hud-group">
+          <span class="hud-label">Spd</span>
+          <span id="hud-speed" class="hud-val">16.5</span>
+          <span class="hud-label">Coh</span>
+          <span id="hud-cohesion" class="hud-val">0.55</span>
+          <span class="hud-label">Ali</span>
+          <span id="hud-align" class="hud-val">1.20</span>
+          <span class="hud-label">Turb</span>
+          <span id="hud-turb" class="hud-val">1.6</span>
+        </div>
+      </div>
+    </aside>
+
     <script type="module" src="/src/overlay/main.ts"></script>
   </body>
 </html>

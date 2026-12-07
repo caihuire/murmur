@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { type AppConfig, type AudioFrame, DEFAULT_CONFIG } from '../shared/types.ts';
 import { FlockSimulation } from './sim/flock.ts';
 import { MAX_BIRDS, MurmurationRenderer } from './render/renderer.ts';
+import { OverlayHud } from './hud.ts';
 
 export interface MurmurationTelemetry {
   lastBeatLatencyMs: number;
@@ -49,6 +50,7 @@ function clampConfig(cfg: AppConfig): AppConfig {
       typeof cfg.dynamicFlockSize === 'boolean'
         ? cfg.dynamicFlockSize
         : DEFAULT_CONFIG.dynamicFlockSize,
+    showHud: typeof cfg.showHud === 'boolean' ? cfg.showHud : DEFAULT_CONFIG.showHud,
     sensitivity: Number.isFinite(cfg.sensitivity)
       ? Math.min(2.5, Math.max(0.3, cfg.sensitivity))
       : DEFAULT_CONFIG.sensitivity,
@@ -63,6 +65,7 @@ if (!canvas) {
 
 const renderer = new MurmurationRenderer(canvas);
 const sim = new FlockSimulation(MAX_BIRDS);
+const hud = new OverlayHud();
 
 let config: AppConfig = { ...DEFAULT_CONFIG };
 let isOccluded = false;
@@ -105,6 +108,7 @@ function haltRendering(): void {
   }
   telemetry.isHalted = true;
   telemetry.fps = 0;
+  hud.setVisible(false);
   renderer.clear();
 }
 
@@ -127,6 +131,7 @@ function applyConfig(next: AppConfig): void {
   sim.setCount(config.flockSize);
   renderer.updateConfig(config);
   if (canRun()) {
+    hud.setVisible(config.showHud);
     ensureLoopRunning();
   } else {
     haltRendering();
@@ -168,6 +173,8 @@ function tick(now: number): void {
   }
 
   renderer.render(sim, currentAudio);
+  hud.setVisible(config.showHud);
+  hud.update(now, currentAudio, sim.diagnostics, sim.visibilityAlpha);
 
   // Beat end-to-end latency telemetry
   if (
