@@ -66,11 +66,10 @@ cargo test --manifest-path src-tauri/Cargo.toml
 │   │   └── main.ts      # Overlay entry point
 │   ├── settings/        # Floating tray settings popover UI
 │   └── shared/          # Shared TypeScript types & defaults
-├── src-tauri/
-│   └── src/
-│       ├── audio/       # WASAPI loopback capture & FFT/BPM/mood analysis
-│       ├── config/      # Persistent user settings
-│       ├── tray/        # System tray icon & menu
-│       └── window/      # Win32/DWM transparent click-through overlay
-└── docs/                # Design specs and implementation plans
+└── src-tauri/
+    └── src/
+        ├── audio/       # WASAPI loopback capture & FFT/BPM/mood analysis
+        ├── config/      # Persistent user settings
+        ├── tray/        # System tray icon & menu
+        └── window/      # Win32/DWM transparent click-through overlay
 ```
