@@ -173,7 +173,7 @@ export class FlockSimulation {
     this.bandIndex = new Float32Array(this.maxBirds);
     this.seed = new Float32Array(this.maxBirds);
 
-    this.hash = new SpatialHash3D(this.maxBirds, 3.8, 65536);
+    this.hash = new SpatialHash3D(this.maxBirds, 2.8, 65536);
     this.attractors = new AttractorSystem();
     this.neighborIds = new Int32Array(TOPOLOGICAL_K);
     this.waveImpulse = new Float32Array(this.maxBirds);
@@ -562,10 +562,9 @@ export class FlockSimulation {
     const sepRadiusSq = 2.56; // 1.6^2
     const maxCandidates = n > 6000 ? DENSE_NEIGHBOR_CANDIDATES : MAX_NEIGHBOR_CANDIDATES;
     const spineMaxIdx = SPINE_SAMPLES - 1;
-    const sheetThickness = 1.35 + 0.85 * effHigh;
-    const sheetPullGain = (0.34 + 0.14 * pullStrength) * (1.0 - torusWeight * 0.72);
-    const flowGain = 0.28 + 0.12 * effEnergy;
-    const uDriftStep = h * (0.045 + 0.035 * effEnergy);
+    const sheetThickness = 1.65 + 0.95 * effHigh;
+    const sheetPullGain = (0.24 + 0.11 * pullStrength) * (1.0 - torusWeight * 0.72);
+    const flowGain = 0.24 + 0.12 * effEnergy;
 
     // Hybrid cursor dynamics: slow movement creates a gentle swirling eddy;
     // fast sweeps part the flock like a diving peregrine falcon; idle cursor fades out cleanly.
@@ -693,10 +692,12 @@ export class FlockSimulation {
         swirlSign = -1.0;
       }
 
-      // Advance bird's slot gently along the folded sheet so birds stream organically through the wave
-      let u = ribbonU[i] - uDriftStep * (0.75 + 0.5 * seed[i]);
-      if (u < 0) u += 1.0;
-      ribbonU[i] = u;
+      // Smoothly oscillate bird's slot along and across the folded sheet without teleporting
+      // (avoids straight return beelines that occur when wrapping u from 0 back to 1).
+      const s = seed[i];
+      const uRaw =
+        ribbonU[i] + 0.14 * Math.sin(simTime * (0.32 + 0.24 * s) + s * 37.699);
+      const u = uRaw <= 0 ? 0 : uRaw >= 1 ? 1 : uRaw;
 
       const sPos = u * spineMaxIdx;
       const sIdx0 = sPos | 0;
@@ -721,9 +722,10 @@ export class FlockSimulation {
       const nyS = spine[b0 + 10] + (spine[b1 + 10] - spine[b0 + 10]) * sFrac;
       const nzS = spine[b0 + 11] + (spine[b1 + 11] - spine[b0 + 11]) * sFrac;
 
-      // Arched folded-sheet surface point:
-      // center + v * widthVec + (1 - v^2) * archVec + thin normal scatter
-      const rv = ribbonV[i];
+      // Arched folded-sheet surface point with smooth organic weave across width
+      const rvRaw =
+        ribbonV[i] + 0.16 * Math.cos(simTime * (0.38 + 0.22 * s) + s * 59.13);
+      const rv = rvRaw <= -1 ? -1 : rvRaw >= 1 ? 1 : rvRaw;
       const archFactor = 1.0 - rv * rv;
       const thickOff = ribbonThick[i] * sheetThickness;
       const nLen = Math.sqrt(nxS * nxS + nyS * nyS + nzS * nzS) || 1.0;
@@ -784,7 +786,6 @@ export class FlockSimulation {
       }
 
       // Spatially coherent 3D curl-like wind field so neighboring birds billow & fold together
-      const s = seed[i];
       const fx = x * 0.042 + simTime * 0.55;
       const fy = y * 0.048 - simTime * 0.42;
       const fz = z * 0.042 + simTime * 0.38;

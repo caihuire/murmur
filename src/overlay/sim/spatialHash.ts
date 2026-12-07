@@ -27,6 +27,7 @@ export class SpatialHash3D {
   private readonly tableMask: number;
 
   private readonly cellHead: Int32Array;
+  private readonly cellCount: Uint16Array;
   private readonly next: Int32Array;
   private readonly px: Float32Array;
   private readonly py: Float32Array;
@@ -48,6 +49,7 @@ export class SpatialHash3D {
 
     this.cellHead = new Int32Array(tableSize);
     this.cellHead.fill(-1);
+    this.cellCount = new Uint16Array(tableSize);
     this.next = new Int32Array(maxEntities);
     this.next.fill(-1);
 
@@ -62,6 +64,7 @@ export class SpatialHash3D {
 
   public clear(): void {
     this.cellHead.fill(-1);
+    this.cellCount.fill(0);
     this.lastCandidatesInspected = 0;
   }
 
@@ -93,6 +96,9 @@ export class SpatialHash3D {
 
     this.next[id] = this.cellHead[hash];
     this.cellHead[hash] = id;
+    if (this.cellCount[hash] < 65535) {
+      this.cellCount[hash] += 1;
+    }
   }
 
   public queryApproximateNearest(
@@ -121,6 +127,7 @@ export class SpatialHash3D {
     const baseCz = Math.floor(z * this.invCellSize) | 0;
 
     const cellHead = this.cellHead;
+    const cellCount = this.cellCount;
     const next = this.next;
     const px = this.px;
     const py = this.py;
@@ -143,6 +150,15 @@ export class SpatialHash3D {
         (Math.imul(ncx, 73856093) ^ Math.imul(ncy, 19349663) ^ Math.imul(ncz, 83492791)) & mask;
 
       let id = cellHead[hash];
+      if (id === -1) continue;
+
+      // In very dense cells (count > maxCandidates), stride through the bucket with a
+      // per-bird offset so birds do not all compare against the exact same first N IDs.
+      const bucketCount = cellCount[hash];
+      const stride = bucketCount > maxCandidates ? Math.max(1, (bucketCount / maxCandidates) | 0) : 1;
+      const stridePhase = stride > 1 ? (((selfId * 2654435761) >>> 0) + o) % stride : 0;
+      let visitIdx = 0;
+
       while (id !== -1) {
         if (
           id !== selfId &&
@@ -150,37 +166,41 @@ export class SpatialHash3D {
           cellY[id] === ncy &&
           cellZ[id] === ncz
         ) {
-          inspected++;
+          const take = stride === 1 || visitIdx % stride === stridePhase;
+          visitIdx++;
+          if (take) {
+            inspected++;
 
-          const dx = px[id] - x;
-          const dy = py[id] - y;
-          const dz = pz[id] - z;
-          const d2 = dx * dx + dy * dy + dz * dz;
+            const dx = px[id] - x;
+            const dy = py[id] - y;
+            const dz = pz[id] - z;
+            const d2 = dx * dx + dy * dy + dz * dz;
 
-          if (found < targetK) {
-            let pos = found;
-            while (pos > 0 && candDistSq[pos - 1] > d2) {
-              candDistSq[pos] = candDistSq[pos - 1];
-              outIds[pos] = outIds[pos - 1];
-              pos--;
+            if (found < targetK) {
+              let pos = found;
+              while (pos > 0 && candDistSq[pos - 1] > d2) {
+                candDistSq[pos] = candDistSq[pos - 1];
+                outIds[pos] = outIds[pos - 1];
+                pos--;
+              }
+              candDistSq[pos] = d2;
+              outIds[pos] = id;
+              found++;
+            } else if (d2 < candDistSq[targetK - 1]) {
+              let pos = targetK - 1;
+              while (pos > 0 && candDistSq[pos - 1] > d2) {
+                candDistSq[pos] = candDistSq[pos - 1];
+                outIds[pos] = outIds[pos - 1];
+                pos--;
+              }
+              candDistSq[pos] = d2;
+              outIds[pos] = id;
             }
-            candDistSq[pos] = d2;
-            outIds[pos] = id;
-            found++;
-          } else if (d2 < candDistSq[targetK - 1]) {
-            let pos = targetK - 1;
-            while (pos > 0 && candDistSq[pos - 1] > d2) {
-              candDistSq[pos] = candDistSq[pos - 1];
-              outIds[pos] = outIds[pos - 1];
-              pos--;
-            }
-            candDistSq[pos] = d2;
-            outIds[pos] = id;
-          }
 
-          if (inspected >= maxCandidates) {
-            this.lastCandidatesInspected = inspected;
-            return found;
+            if (inspected >= maxCandidates) {
+              this.lastCandidatesInspected = inspected;
+              return found;
+            }
           }
         }
         id = next[id];
