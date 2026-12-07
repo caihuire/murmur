@@ -122,9 +122,18 @@ export class SpatialHash3D {
       return 0;
     }
 
-    const baseCx = Math.floor(x * this.invCellSize) | 0;
-    const baseCy = Math.floor(y * this.invCellSize) | 0;
-    const baseCz = Math.floor(z * this.invCellSize) | 0;
+    const fx = x * this.invCellSize;
+    const fy = y * this.invCellSize;
+    const fz = z * this.invCellSize;
+    const baseCx = Math.floor(fx) | 0;
+    const baseCy = Math.floor(fy) | 0;
+    const baseCz = Math.floor(fz) | 0;
+
+    // Nearest-octant direction (+1 or -1) along each axis so the first 8 cells always
+    // span across the X, Y, and Z cell walls closest to (x, y, z).
+    const ox = fx - baseCx < 0.5 ? -1 : 1;
+    const oy = fy - baseCy < 0.5 ? -1 : 1;
+    const oz = fz - baseCz < 0.5 ? -1 : 1;
 
     const cellHead = this.cellHead;
     const cellCount = this.cellCount;
@@ -141,23 +150,26 @@ export class SpatialHash3D {
     let found = 0;
     let inspected = 0;
 
-    for (let o = 0; o < 81; o += 3) {
-      const ncx = (baseCx + CELL_OFFSETS[o]) | 0;
-      const ncy = (baseCy + CELL_OFFSETS[o + 1]) | 0;
-      const ncz = (baseCz + CELL_OFFSETS[o + 2]) | 0;
+    // Cap candidates per cell during the octant pass so one dense cell can NEVER
+    // starve adjacent cells across a cell boundary (which otherwise creates grid stripes).
+    const octantCellCap = Math.max(2, Math.ceil(maxCandidates / 4));
 
+    const scanCell = (ncx: number, ncy: number, ncz: number, salt: number, cellCap: number): boolean => {
       const hash =
         (Math.imul(ncx, 73856093) ^ Math.imul(ncy, 19349663) ^ Math.imul(ncz, 83492791)) & mask;
 
       let id = cellHead[hash];
-      if (id === -1) continue;
+      if (id === -1) return false;
 
-      // In very dense cells (count > maxCandidates), stride through the bucket with a
-      // per-bird offset so birds do not all compare against the exact same first N IDs.
+      const remaining = maxCandidates - inspected;
+      const limit = cellCap < remaining ? cellCap : remaining;
+      if (limit <= 0) return true;
+
       const bucketCount = cellCount[hash];
-      const stride = bucketCount > maxCandidates ? Math.max(1, (bucketCount / maxCandidates) | 0) : 1;
-      const stridePhase = stride > 1 ? (((selfId * 2654435761) >>> 0) + o) % stride : 0;
+      const stride = bucketCount > limit ? Math.max(1, (bucketCount / limit) | 0) : 1;
+      const stridePhase = stride > 1 ? (((selfId * 2654435761) >>> 0) + salt) % stride : 0;
       let visitIdx = 0;
+      let cellInspected = 0;
 
       while (id !== -1) {
         if (
@@ -170,6 +182,7 @@ export class SpatialHash3D {
           visitIdx++;
           if (take) {
             inspected++;
+            cellInspected++;
 
             const dx = px[id] - x;
             const dy = py[id] - y;
@@ -198,8 +211,107 @@ export class SpatialHash3D {
             }
 
             if (inspected >= maxCandidates) {
-              this.lastCandidatesInspected = inspected;
-              return found;
+              return true;
+            }
+            if (cellInspected >= limit) {
+              return false;
+            }
+          }
+        }
+        id = next[id];
+      }
+      return false;
+    };
+
+    // Pass 1: Nearest 8 octant cells (always crosses the closest X, Y, Z cell boundaries)
+    if (
+      scanCell(baseCx, baseCy, baseCz, 0, octantCellCap) ||
+      scanCell((baseCx + ox) | 0, baseCy, baseCz, 1, octantCellCap) ||
+      scanCell(baseCx, (baseCy + oy) | 0, baseCz, 2, octantCellCap) ||
+      scanCell(baseCx, baseCy, (baseCz + oz) | 0, 3, octantCellCap) ||
+      scanCell((baseCx + ox) | 0, (baseCy + oy) | 0, baseCz, 4, octantCellCap) ||
+      scanCell((baseCx + ox) | 0, baseCy, (baseCz + oz) | 0, 5, octantCellCap) ||
+      scanCell(baseCx, (baseCy + oy) | 0, (baseCz + oz) | 0, 6, octantCellCap) ||
+      scanCell((baseCx + ox) | 0, (baseCy + oy) | 0, (baseCz + oz) | 0, 7, octantCellCap)
+    ) {
+      this.lastCandidatesInspected = inspected;
+      return found;
+    }
+
+    // Pass 2: If flock is sparse (didn't hit targetK in the 8 octant cells), check remaining 19 cells
+    if (found < targetK && inspected < maxCandidates) {
+      for (let o = 3; o < 81; o += 3) {
+        const dxO = CELL_OFFSETS[o];
+        const dyO = CELL_OFFSETS[o + 1];
+        const dzO = CELL_OFFSETS[o + 2];
+        // Skip cells already visited in Pass 1
+        if (
+          (dxO === 0 || dxO === ox) &&
+          (dyO === 0 || dyO === oy) &&
+          (dzO === 0 || dzO === oz)
+        ) {
+          continue;
+        }
+        if (
+          scanCell(
+            (baseCx + dxO) | 0,
+            (baseCy + dyO) | 0,
+            (baseCz + dzO) | 0,
+            o,
+            maxCandidates - inspected,
+          )
+        ) {
+          break;
+        }
+      }
+    }
+
+    // Pass 3: If all birds sit in a single dense cell (e.g. unit test / extreme clump)
+    // and we still haven't reached targetK, allow one uncapped pass on the center cell.
+    if (found < targetK && inspected < maxCandidates) {
+      const hash =
+        (Math.imul(baseCx, 73856093) ^ Math.imul(baseCy, 19349663) ^ Math.imul(baseCz, 83492791)) &
+        mask;
+      let id = cellHead[hash];
+      while (id !== -1 && inspected < maxCandidates) {
+        if (
+          id !== selfId &&
+          cellX[id] === baseCx &&
+          cellY[id] === baseCy &&
+          cellZ[id] === baseCz
+        ) {
+          let dup = false;
+          for (let f = 0; f < found; f++) {
+            if (outIds[f] === id) {
+              dup = true;
+              break;
+            }
+          }
+          if (!dup) {
+            inspected++;
+            const dx = px[id] - x;
+            const dy = py[id] - y;
+            const dz = pz[id] - z;
+            const d2 = dx * dx + dy * dy + dz * dz;
+            if (found < targetK) {
+              let pos = found;
+              while (pos > 0 && candDistSq[pos - 1] > d2) {
+                candDistSq[pos] = candDistSq[pos - 1];
+                outIds[pos] = outIds[pos - 1];
+                pos--;
+              }
+              candDistSq[pos] = d2;
+              outIds[pos] = id;
+              found++;
+            } else if (d2 < candDistSq[targetK - 1]) {
+              let pos = targetK - 1;
+              while (pos > 0 && candDistSq[pos - 1] > d2) {
+                candDistSq[pos] = candDistSq[pos - 1];
+                outIds[pos] = outIds[pos - 1];
+                pos--;
+              }
+              candDistSq[pos] = d2;
+              outIds[pos] = id;
             }
           }
         }
