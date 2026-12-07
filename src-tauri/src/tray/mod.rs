@@ -307,7 +307,7 @@ pub fn setup_tray(app: &AppHandle, initial_config: &AppConfig) -> tauri::Result<
         .icon(tray_icon)
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip("Murmuration Visualizer")
+        .tooltip("Murmur")
         .on_menu_event(|app, event| match event.id.as_ref() {
             MENU_ID_PAUSE_RESUME => {
                 toggle_config_field(app, |cfg| cfg.paused = !cfg.paused);

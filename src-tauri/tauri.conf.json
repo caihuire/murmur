@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Murmuration Visualizer",
+  "productName": "Murmur",
   "version": "0.1.0",
   "identifier": "com.murmuration.visualizer",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "overlay",
-        "title": "Murmuration Overlay",
+        "title": "Murmur Overlay",
         "url": "index.html",
         "transparent": true,
         "decorations": false,
@@ -25,7 +25,7 @@
       },
       {
         "label": "settings",
-        "title": "Murmuration Settings",
+        "title": "Murmur Settings",
         "url": "settings.html",
         "width": 320,
         "height": 502,
