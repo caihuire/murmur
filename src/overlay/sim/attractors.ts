@@ -165,10 +165,10 @@ export class AttractorSystem {
       (1 - bassLead * 0.65) *
       1.65;
 
-    // 2. Dual Vortex: heavy bass drop / intense bass-led chorus
+    // 2. Dual Vortex: heavy bass drop / intense bass-led chorus (reserved for genuine bass dominance)
     const rawVortex =
-      smoothstep(0.44, 0.82, this.smoothBass * 0.68 + this.smoothEnergy * 0.22 + this.smoothArousal * 0.10) *
-      (0.55 + 0.45 * bassLead) *
+      smoothstep(0.56, 0.88, this.smoothBass * 0.72 + this.smoothEnergy * 0.18 + this.smoothArousal * 0.10) *
+      (0.35 + 0.65 * bassLead) *
       (1 - clamp01(rawTriple) * 0.65) *
       1.25;
 

@@ -566,4 +566,56 @@ describe('FlockSimulation', () => {
     assertFiniteAndBounded(sim);
     expect(maxAbsBank).toBeGreaterThan(0.05);
   });
+
+  it('stays a single cohesive flock on typical balanced music and only splits on true heavy bass drops', () => {
+    const dt = 1 / 60;
+    const centroidSep = (sim: FlockSimulation): number => {
+      let ex = 0, ey = 0, ez = 0, ec = 0;
+      let ox = 0, oy = 0, oz = 0, oc = 0;
+      for (let i = 0; i < sim.count; i++) {
+        const i3 = i * 3;
+        if ((i & 1) === 0) {
+          ex += sim.pos[i3]; ey += sim.pos[i3 + 1]; ez += sim.pos[i3 + 2]; ec++;
+        } else {
+          ox += sim.pos[i3]; oy += sim.pos[i3 + 1]; oz += sim.pos[i3 + 2]; oc++;
+        }
+      }
+      return Math.hypot(ex / ec - ox / oc, ey / ec - oy / oc, ez / ec - oz / oc);
+    };
+
+    // 1. Typical balanced pop/electronic music -> stays unified (no premature 2-cluster split)
+    const balancedSim = new FlockSimulation(1000);
+    balancedSim.setCount(400);
+    const balancedAudio = makeAudio({
+      bass: 0.60,
+      mid: 0.55,
+      high: 0.35,
+      energy: 0.58,
+      arousal: 0.55,
+      valence: 0.55,
+    });
+    for (let f = 0; f < 180; f++) {
+      balancedSim.step(dt, balancedAudio, 1.0, 'glide');
+    }
+    expect(balancedSim.diagnostics.formation).not.toBe('Dual Vortex');
+    expect(centroidSep(balancedSim)).toBeLessThan(6.0);
+
+    // 2. Heavy bass-led drop -> genuinely splits into Dual Vortex
+    const dropSim = new FlockSimulation(1000);
+    dropSim.setCount(400);
+    const dropAudio = makeAudio({
+      bass: 0.95,
+      mid: 0.35,
+      high: 0.40,
+      energy: 0.90,
+      beat: 0.85,
+      arousal: 0.88,
+      valence: 0.5,
+    });
+    for (let f = 0; f < 180; f++) {
+      dropSim.step(dt, dropAudio, 1.0, 'glide');
+    }
+    expect(dropSim.diagnostics.formation).toBe('Dual Vortex');
+    expect(centroidSep(dropSim)).toBeGreaterThan(10.0);
+  });
 });

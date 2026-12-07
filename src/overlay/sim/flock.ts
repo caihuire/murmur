@@ -557,8 +557,11 @@ export class FlockSimulation {
     const spine1 = att.primarySpine;
     const spine2 = att.secondarySpine;
     const spine3 = att.tertiarySpine;
-    const tripleActive = att.tripleWeight > 0.18;
-    const dualActive = !tripleActive && (att.vortexSplitWeight > 0.12 || att.helixWeight > 0.22);
+    const tripleActive = att.tripleWeight > 0.34;
+    const dualWeight = Math.max(att.vortexSplitWeight, att.helixWeight);
+    const dualActive = !tripleActive && (att.vortexSplitWeight > 0.36 || att.helixWeight > 0.38);
+    // Smoothly transition secondary branch swirl from co-rotating (+1) to counter-orbiting (-1)
+    const dualSwirlSign = 1.0 - 2.0 * clampFinite((dualWeight - 0.36) / 0.24, 0.0, 1.0, 0.0);
     const torusWeight = att.torusWeight;
     const pullStrength = att.pullStrength;
     const swirlStrength = att.swirlStrength;
@@ -743,7 +746,7 @@ export class FlockSimulation {
       } else if (dualActive && (i & 1) === 1) {
         target = p2;
         spine = spine2;
-        swirlSign = -1.0;
+        swirlSign = dualSwirlSign;
       }
 
       // Smoothly oscillate bird's slot along and across the folded sheet without teleporting
