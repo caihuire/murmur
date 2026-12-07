@@ -126,54 +126,82 @@ export class AttractorSystem {
     this.smoothArousal += (rawA - this.smoothArousal) * moodAlpha;
     this.smoothValence += (rawV - this.smoothValence) * moodAlpha;
 
-    // 7 musically coupled regime scores:
-    // 1. Triple Cluster: euphoric bright climax (high treble + high arousal + bright valence)
+    // Slow musical phrase cycle (~12s per phrase) so steady tracks naturally explore
+    // compatible formations instead of locking onto one shape for an entire song.
+    const phrasePhase = this.phase * 0.16;
+    const waveCycle = 0.5 + 0.5 * Math.sin(phrasePhase);
+    const helixCycle = 0.5 + 0.5 * Math.sin(phrasePhase + 2.094);
+    const torusCycle = 0.5 + 0.5 * Math.sin(phrasePhase + 4.188);
+    const tripleCycle = 0.5 + 0.5 * Math.cos(phrasePhase * 1.15);
+
+    // Real-music calibrated regime affinities (avoid multiplying 3 steep smoothsteps):
+    const bassLead = clamp01((this.smoothBass - this.smoothMid) * 2.2);
+    const midLead = clamp01((this.smoothMid - this.smoothBass) * 1.8);
+    const bassMidBalance = 1 - Math.min(1, Math.abs(this.smoothBass - this.smoothMid) * 2.0);
+    const highPresence = smoothstep(0.22, 0.65, this.smoothHigh);
+    const brightMood = smoothstep(0.46, 0.72, this.smoothValence);
+    const midHighAvg = (this.smoothMid + this.smoothHigh) * 0.5;
+    const isPeakEnergy = smoothstep(0.56, 0.86, this.smoothEnergy * 0.5 + this.smoothArousal * 0.5);
+    const isMidEnergy = smoothstep(0.18, 0.50, this.smoothEnergy) * (1 - isPeakEnergy * 0.55);
+
+    // 1. Triple Cluster: bright/sparkling peak climax (highs + peak arousal + bright mood)
     const rawTriple =
-      smoothstep(0.55, 0.85, this.smoothHigh) *
-      smoothstep(0.58, 0.85, this.smoothArousal) *
-      smoothstep(0.58, 0.82, this.smoothValence) *
-      1.35;
+      isPeakEnergy *
+      smoothstep(0.35, 0.75, this.smoothHigh) *
+      (0.50 * highPresence + 0.35 * brightMood + 0.15 * tripleCycle) *
+      (1 - bassLead * 0.65) *
+      1.65;
 
-    // 2. Dual Vortex: heavy bass / intense chorus
+    // 2. Dual Vortex: heavy bass drop / intense bass-led chorus
     const rawVortex =
-      smoothstep(0.42, 0.82, this.smoothBass * 0.65 + this.smoothEnergy * 0.22 + this.smoothArousal * 0.13) *
-      (1 - clamp01(rawTriple) * 0.72);
+      smoothstep(0.44, 0.82, this.smoothBass * 0.68 + this.smoothEnergy * 0.22 + this.smoothArousal * 0.10) *
+      (0.55 + 0.45 * bassLead) *
+      (1 - clamp01(rawTriple) * 0.65) *
+      1.25;
 
-    // 3. Rising Helix: buildups (rising energy) or bright mid-high energetic ascent
+    // 3. Rising Helix: buildups (rising energy) OR energetic bright mid-high ascents
     const rawHelix =
-      (energyRise * 0.85 +
-        smoothstep(0.56, 0.82, this.smoothValence) *
-          smoothstep(0.40, 0.72, (this.smoothMid + this.smoothHigh) * 0.5) *
-          smoothstep(0.40, 0.75, this.smoothArousal) *
-          0.95) *
-      (1 - Math.min(1, rawVortex * 0.75 + clamp01(rawTriple) * 0.75));
-
-    // 4. Torus Ring: hypnotic steady groove (balanced bass + mid, moderate-high arousal, non-extreme bass)
-    const bassMidBalance = 1 - Math.abs(this.smoothBass - this.smoothMid);
-    const rawTorus =
-      smoothstep(0.32, 0.65, Math.min(this.smoothBass, this.smoothMid)) *
-      smoothstep(0.55, 0.90, bassMidBalance) *
-      smoothstep(0.30, 0.65, this.smoothArousal) *
-      (1 - smoothstep(0.75, 0.92, this.smoothBass) * 0.8) *
-      (1 - Math.min(1, clamp01(rawTriple) * 0.8 + rawVortex * 0.65)) *
+      (energyRise * 1.05 +
+        smoothstep(0.32, 0.68, midHighAvg) *
+          smoothstep(0.35, 0.70, this.smoothArousal) *
+          (0.55 * brightMood + 0.25 * highPresence + 0.20 * helixCycle)) *
+      (1 - Math.min(0.82, rawVortex * 0.70 + clamp01(rawTriple) * 0.70)) *
       1.15;
 
-    // 5. Swooping Wave: bright/serene/uplifting airy flow (high valence, low bass, gentle-mid energy)
-    const rawWave =
-      smoothstep(0.58, 0.82, this.smoothValence) *
-      smoothstep(0.14, 0.52, this.smoothMid * 0.5 + this.smoothHigh * 0.5) *
-      (1 - smoothstep(0.40, 0.70, this.smoothBass)) *
-      (1 - Math.min(1, rawVortex * 0.85 + clamp01(rawTriple) * 0.85 + clamp01(rawHelix) * 0.55)) *
-      1.2;
+    // 4. Torus Ring: hypnotic steady groove (balanced bass + mid, moderate-high energy)
+    const rawTorus =
+      smoothstep(0.26, 0.58, Math.min(this.smoothBass, this.smoothMid)) *
+      smoothstep(0.35, 0.80, bassMidBalance) *
+      (0.65 + 0.35 * torusCycle) *
+      (1 - bassLead * 0.75) *
+      (1 - Math.min(0.80, rawVortex * 0.55 + clamp01(rawTriple) * 0.75)) *
+      1.25;
 
-    // 6. Figure-8 Ribbon: warm/balanced melodic mid-dominant flow
+    // 5. Swooping Wave: serene / bright / airy flow (noticeable valence or high shimmer, gentler bass)
+    const rawWave =
+      (0.65 * brightMood + 0.20 * highPresence + 0.15 * waveCycle * smoothstep(0.12, 0.40, this.smoothEnergy)) *
+      smoothstep(0.12, 0.42, midHighAvg) *
+      (1 - smoothstep(0.50, 0.80, this.smoothBass) * 0.85) *
+      (1 - Math.min(0.85, rawVortex * 0.85 + clamp01(rawTriple) * 0.80 + clamp01(rawHelix) * 0.50)) *
+      1.25;
+
+    // 6. Figure-8 Ribbon: warm/melodic mid-dominant flow
     const rawRibbon =
       smoothstep(0.24, 0.68, this.smoothMid * 0.72 + this.smoothEnergy * 0.28) *
-      (1 - Math.min(1, rawVortex * 0.82 + clamp01(rawTriple) * 0.8 + clamp01(rawTorus) * 0.6 + clamp01(rawWave) * 0.65 + clamp01(rawHelix) * 0.55));
+      (0.55 + 0.45 * midLead + 0.15 * isMidEnergy) *
+      (1 -
+        Math.min(
+          0.88,
+          rawVortex * 0.80 +
+            clamp01(rawTriple) * 0.80 +
+            clamp01(rawTorus) * 0.55 +
+            clamp01(rawWave) * 0.55 +
+            clamp01(rawHelix) * 0.50,
+        ));
 
-    // 7. Orbital Drift: calm / low-energy ambient baseline
+    // 7. Orbital Drift: calm / warm / low-energy ambient baseline
     const activeSum = rawVortex + rawTriple + rawHelix + rawTorus + rawWave + rawRibbon;
-    const rawDrift = Math.max(0.04, 1.0 - Math.min(1.0, activeSum));
+    const rawDrift = Math.max(0.03, 1.0 - Math.min(1.0, activeSum));
 
     const wSum = rawDrift + rawRibbon + rawWave + rawHelix + rawTorus + rawVortex + rawTriple;
     const blendAlpha = 1 - Math.exp(-3.0 * h);
