@@ -57,6 +57,18 @@ export class OverlayHud {
     this.cohesionEl = document.getElementById('hud-cohesion');
     this.alignEl = document.getElementById('hud-align');
     this.turbEl = document.getElementById('hud-turb');
+
+    this.updatePosition();
+    window.addEventListener('resize', () => this.updatePosition());
+  }
+
+  private updatePosition(): void {
+    if (!this.root) return;
+    // Overlay spans the full monitor height (including behind the taskbar),
+    // so offset above the taskbar dynamically with a minimum 62px clearance.
+    const taskbarHeight = Math.max(0, (window.screen?.height ?? 0) - (window.screen?.availHeight ?? 0));
+    const bottomPx = Math.max(62, taskbarHeight + 14);
+    this.root.style.bottom = `${bottomPx}px`;
   }
 
   public setVisible(show: boolean): void {
