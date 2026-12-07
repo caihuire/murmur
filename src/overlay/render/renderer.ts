@@ -147,7 +147,8 @@ export class MurmurationRenderer {
       powerPreference: 'low-power',
     });
     this.renderer.setClearColor(0x000000, 0);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // Cap DPR at 1.5 to keep transparent MSAA framebuffer VRAM lean on high-DPI displays
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 
     const width = Math.max(1, window.innerWidth);
     const height = Math.max(1, window.innerHeight);
@@ -205,6 +206,14 @@ export class MurmurationRenderer {
       this.mesh.count = clampedCount;
     }
 
+    // Switch LOD based on configured flockSize/birdScale (not dynamic activeCount)
+    // so WebGL VAOs never churn mid-song.
+    const useCompact = cfg.flockSize > 2500 || cfg.birdScale <= 0.65;
+    const targetGeom = useCompact ? this.compactGeometry : this.detailedGeometry;
+    if (this.mesh.geometry !== targetGeom) {
+      this.mesh.geometry = targetGeom;
+    }
+
     const isLuminous = cfg.visualMode === 'luminous';
     this.uniforms.uVisualMode.value = isLuminous ? 1.0 : 0.0;
     this.uniforms.uTint.value = cfg.starlingTint === 'light' ? 1.0 : 0.0;
@@ -232,12 +241,6 @@ export class MurmurationRenderer {
       this.bandAttr.needsUpdate = true;
       this.seedAttr.needsUpdate = true;
       this.syncedSim = sim;
-    }
-
-    const useCompact = activeCount > 2500 || this.config.birdScale <= 0.65;
-    const targetGeom = useCompact ? this.compactGeometry : this.detailedGeometry;
-    if (this.mesh.geometry !== targetGeom) {
-      this.mesh.geometry = targetGeom;
     }
 
     const matrixArray = this.mesh.instanceMatrix.array as Float32Array;
@@ -300,7 +303,7 @@ export class MurmurationRenderer {
     if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(w, h, false);
   }
 
