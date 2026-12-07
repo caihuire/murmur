@@ -265,4 +265,49 @@ describe('FlockSimulation', () => {
     }
     expect(sim.visibilityAlpha).toBeGreaterThan(0.9);
   });
+
+  it('handles min count (300), dt=0, large dt=0.2, and extreme sensitivities (0.3 & 2.5)', () => {
+    const sim = new FlockSimulation(3500);
+    sim.setCount(300);
+    expect(sim.count).toBe(300);
+
+    const active = makeAudio({ bass: 0.9, mid: 0.85, high: 0.9, energy: 0.92, beat: 1.0 });
+
+    const beforePos = new Float32Array(sim.pos.subarray(0, 300 * 3));
+    sim.step(0, active, 1.0, 'fade');
+    expect(sim.pos.subarray(0, 300 * 3)).toEqual(beforePos);
+
+    for (let f = 0; f < 20; f++) {
+      sim.step(0.2, active, 0.3, 'fade');
+    }
+    assertFiniteAndBounded(sim);
+
+    sim.setCount(3500);
+    for (let f = 0; f < 20; f++) {
+      sim.step(0.2, active, 2.5, 'glide');
+    }
+    assertFiniteAndBounded(sim);
+  });
+
+  it('stays finite if NaN audio fields are passed to FlockSimulation and AttractorSystem', () => {
+    const sim = new FlockSimulation(3500);
+    sim.setCount(300);
+    const nanAudio: AudioFrame = {
+      bass: Number.NaN,
+      mid: Number.NaN,
+      high: Number.NaN,
+      energy: Number.NaN,
+      beat: Number.NaN,
+      isSilent: false,
+      captureEpochMs: Number.NaN,
+    };
+
+    const attractors = new AttractorSystem();
+    const attState = attractors.update(1 / 60, nanAudio, 1.0);
+    expect(Number.isFinite(attState.primary.x)).toBe(true);
+    expect(Number.isFinite(attState.driftWeight)).toBe(true);
+
+    sim.step(1 / 60, nanAudio, 1.0, 'fade');
+    assertFiniteAndBounded(sim);
+  });
 });

@@ -246,4 +246,41 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn serde_defaults_missing_fields_and_all_enum_variants() {
+        let empty: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, AppConfig::default());
+
+        let partial: AppConfig =
+            serde_json::from_str(r#"{"paused": true, "flockSize": 2000}"#).unwrap();
+        assert!(partial.paused);
+        assert_eq!(partial.flock_size, 2000);
+        assert_eq!(partial.visual_mode, VisualMode::Starlings);
+        assert_eq!(partial.layer_mode, LayerSetting::Desktop);
+        assert_eq!(partial.starling_tint, StarlingTint::Dark);
+        assert!((partial.opacity - 0.92).abs() < 1e-6);
+        assert!((partial.sensitivity - 1.0).abs() < 1e-6);
+        assert_eq!(partial.silence_behavior, SilenceBehavior::Fade);
+
+        let full = AppConfig {
+            paused: true,
+            visual_mode: VisualMode::Luminous,
+            layer_mode: LayerSetting::Topmost,
+            starling_tint: StarlingTint::Light,
+            opacity: 0.75,
+            flock_size: 300,
+            sensitivity: 2.5,
+            silence_behavior: SilenceBehavior::Glide,
+        };
+        let val = serde_json::to_value(&full).unwrap();
+        let obj = val.as_object().unwrap();
+        assert_eq!(obj.len(), 8);
+        assert_eq!(obj.get("paused").unwrap(), true);
+        assert_eq!(obj.get("visualMode").unwrap(), "luminous");
+        assert_eq!(obj.get("layerMode").unwrap(), "topmost");
+        assert_eq!(obj.get("starlingTint").unwrap(), "light");
+        assert_eq!(obj.get("flockSize").unwrap(), 300);
+        assert_eq!(obj.get("silenceBehavior").unwrap(), "glide");
+    }
 }

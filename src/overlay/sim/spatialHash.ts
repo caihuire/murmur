@@ -66,7 +66,15 @@ export class SpatialHash3D {
   }
 
   public insert(id: number, x: number, y: number, z: number): void {
-    if (id < 0 || id >= this.maxEntities) return;
+    if (
+      id < 0 ||
+      id >= this.maxEntities ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(z)
+    ) {
+      return;
+    }
 
     const cx = Math.floor(x * this.invCellSize) | 0;
     const cy = Math.floor(y * this.invCellSize) | 0;
@@ -97,7 +105,13 @@ export class SpatialHash3D {
     outIds: Int32Array,
   ): number {
     const targetK = Math.min(k, outIds.length, MAX_SCRATCH_K);
-    if (targetK <= 0 || maxCandidates <= 0) {
+    if (
+      targetK <= 0 ||
+      maxCandidates <= 0 ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(z)
+    ) {
       this.lastCandidatesInspected = 0;
       return 0;
     }

@@ -272,4 +272,52 @@ mod tests {
             "expected >40 dB anti-aliasing attenuation (RMS < 0.01), got RMS = {rms}"
         );
     }
+
+    #[test]
+    fn decode_handles_zero_channels_odd_buffers_and_non_finite_f32() {
+        for fmt in [
+            SampleFormat::Float32,
+            SampleFormat::Int16,
+            SampleFormat::Int32 { valid_bits: 24 },
+            SampleFormat::Int32 { valid_bits: 32 },
+            SampleFormat::Int32 { valid_bits: 0 },
+        ] {
+            assert!(decode_to_mono_f32(&[1, 2, 3, 4, 5, 6, 7, 8], 0, fmt).is_empty());
+            assert!(decode_to_mono_f32(&[], 2, fmt).is_empty());
+            assert!(decode_to_mono_f32(&[0x11, 0x22, 0x33], 2, fmt).is_empty());
+        }
+
+        let mut nan_bytes = Vec::new();
+        nan_bytes.extend_from_slice(&f32::NAN.to_le_bytes());
+        nan_bytes.extend_from_slice(&0.5f32.to_le_bytes());
+        nan_bytes.extend_from_slice(&f32::INFINITY.to_le_bytes());
+        nan_bytes.extend_from_slice(&(-0.5f32).to_le_bytes());
+        let mono = decode_to_mono_f32(&nan_bytes, 2, SampleFormat::Float32);
+        assert_eq!(mono.len(), 2);
+        assert!((mono[0] - 0.25).abs() < 1e-6);
+        assert!((mono[1] - (-0.25)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn decimator_192khz_attenuates_80khz_above_40db() {
+        let fs = 192_000.0f32;
+        let f_tone = 80_000.0f32;
+        let num_samples = 38_400; // 200 ms
+        let input: Vec<f32> = (0..num_samples)
+            .map(|n| (2.0 * PI * f_tone * (n as f32) / fs).sin())
+            .collect();
+
+        let mut dec = Decimator::new(192_000);
+        assert_eq!(dec.effective_sample_rate(), 48_000);
+        let mut out = Vec::new();
+        dec.push(&input, &mut out);
+        assert_eq!(out.len(), num_samples / 4);
+
+        let steady = &out[32..];
+        let rms = (steady.iter().map(|&x| x * x).sum::<f32>() / steady.len() as f32).sqrt();
+        assert!(
+            rms < 0.01,
+            "expected >40 dB attenuation at 80 kHz @ 192 kHz (RMS < 0.01), got {rms}"
+        );
+    }
 }

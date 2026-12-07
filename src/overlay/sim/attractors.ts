@@ -24,7 +24,7 @@ export interface AttractorState {
 }
 
 function clamp01(v: number): number {
-  return v <= 0 ? 0 : v >= 1 ? 1 : v;
+  return !Number.isFinite(v) || v <= 0 ? 0 : v >= 1 ? 1 : v;
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -65,9 +65,9 @@ export class AttractorSystem {
     const h = Number.isFinite(dt) ? Math.min(Math.max(dt, 0), 0.1) : 1 / 60;
     const sens = Number.isFinite(sensitivity) ? Math.min(Math.max(sensitivity, 0.3), 2.5) : 1.0;
 
-    const rawE = audio.isSilent ? 0 : clamp01(audio.energy * sens);
-    const rawB = audio.isSilent ? 0 : clamp01(audio.bass * sens);
-    const rawM = audio.isSilent ? 0 : clamp01(audio.mid * sens);
+    const rawE = audio.isSilent ? 0 : clamp01(clamp01(audio.energy) * sens);
+    const rawB = audio.isSilent ? 0 : clamp01(clamp01(audio.bass) * sens);
+    const rawM = audio.isSilent ? 0 : clamp01(clamp01(audio.mid) * sens);
 
     const envAlpha = 1 - Math.exp(-4.5 * h);
     this.smoothEnergy += (rawE - this.smoothEnergy) * envAlpha;

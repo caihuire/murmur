@@ -119,8 +119,8 @@ void main() {
     discard;
   }
 
-  float ndotv = max(dot(N, V), 0.0);
-  float fresnel = pow(1.0 - ndotv, 2.4);
+  float ndotv = clamp(dot(N, V), 0.0, 1.0);
+  float fresnel = pow(max(1.0 - ndotv, 0.0001), 2.4);
 
   if (uVisualMode < 0.5) {
     // --- Mode 0: Realistic Starlings ---
@@ -130,7 +130,7 @@ void main() {
 
     // Specular grazing glint when birds bank toward sky light
     vec3 halfVec = normalize(skyDir + V);
-    float spec = pow(max(dot(N, halfVec), 0.0), 18.0) * 0.35;
+    float spec = pow(max(dot(N, halfVec), 0.0001), 18.0) * 0.35;
 
     // Dark plumage: deep charcoal with subtle purple-emerald starling iridescence
     vec3 darkShadow = vec3(0.065, 0.072, 0.095);
@@ -172,7 +172,7 @@ void main() {
     vec3 baseHue = mix(bandColor, globalShift, 0.28 + 0.12 * sin(uTime * 0.8 + vSeed * 6.2831));
 
     // Fresnel rim emissive glow + wingtip shimmer + beat pulse
-    float rimGlow = pow(1.0 - ndotv, 1.85);
+    float rimGlow = pow(max(1.0 - ndotv, 0.0001), 1.85);
     float tipAccent = smoothstep(0.35, 1.0, vWingSpan) * 0.28;
     float beatBoost = 1.0 + 0.45 * clamp(uBeat, 0.0, 1.0);
 

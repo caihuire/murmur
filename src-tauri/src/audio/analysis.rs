@@ -89,12 +89,18 @@ impl AudioAnalyzer {
         let bin_hz = (safe_rate as f32) / (FFT_SIZE as f32);
         let nyquist_bins = FFT_SIZE / 2;
 
-        let bass_start = ((30.0 / bin_hz).floor() as usize).clamp(1, nyquist_bins - 1);
-        let bass_end = ((250.0 / bin_hz).round() as usize).clamp(bass_start + 1, nyquist_bins);
+        let bass_start = ((30.0 / bin_hz).floor() as usize).clamp(1, nyquist_bins);
+        let bass_end = ((250.0 / bin_hz).round() as usize)
+            .max(bass_start.saturating_add(1))
+            .min(nyquist_bins);
         let mid_start = bass_end;
-        let mid_end = ((2000.0 / bin_hz).round() as usize).clamp(mid_start + 1, nyquist_bins);
+        let mid_end = ((2000.0 / bin_hz).round() as usize)
+            .max(mid_start.saturating_add(1))
+            .min(nyquist_bins);
         let high_start = mid_end;
-        let high_end = ((12000.0 / bin_hz).round() as usize).clamp(high_start + 1, nyquist_bins);
+        let high_end = ((12000.0 / bin_hz).round() as usize)
+            .max(high_start.saturating_add(1))
+            .min(nyquist_bins);
 
         Self {
             sample_rate: safe_rate,
@@ -429,5 +435,65 @@ mod tests {
             !rec_frames.last().unwrap().is_silent,
             "should clear is_silent immediately on signal recovery"
         );
+    }
+
+    #[test]
+    fn analyzer_192khz_decimation_preserves_50hz_and_1khz_bands() {
+        let mut dec50 = Decimator::new(192_000);
+        assert_eq!(dec50.effective_sample_rate(), 48_000);
+        let mut mono50 = Vec::new();
+        dec50.push(&sine_wave(50.0, 192_000, 0.5, 0.5), &mut mono50);
+        let mut an50 = AudioAnalyzer::new(dec50.effective_sample_rate());
+        let f50 = an50.push_samples(&mono50);
+        let last50 = f50.last().expect("expected 50Hz frames");
+        assert!(last50.bass > 0.6 && last50.high < 0.15);
+
+        let mut dec1k = Decimator::new(192_000);
+        let mut mono1k = Vec::new();
+        dec1k.push(&sine_wave(1000.0, 192_000, 0.5, 0.5), &mut mono1k);
+        let mut an1k = AudioAnalyzer::new(dec1k.effective_sample_rate());
+        let f1k = an1k.push_samples(&mono1k);
+        let last1k = f1k.last().expect("expected 1kHz frames");
+        assert!(last1k.mid > 0.6 && last1k.bass < 0.15 && last1k.high < 0.15);
+    }
+
+    #[test]
+    fn analyzer_silence_55_dbfs_boundary_and_rapid_recovery() {
+        let rate = 48_000u32;
+
+        // Just below -55 dBFS (threshold = 0.00178 RMS) -> becomes silent after 8s
+        let mut an_below = AudioAnalyzer::new(rate);
+        let below_samples = vec![0.00175f32; (rate as usize) * 8 + 1600];
+        let frames_below = an_below.push_samples(&below_samples);
+        assert!(frames_below.last().unwrap().is_silent);
+
+        // Just above -55 dBFS -> stays active
+        let mut an_above = AudioAnalyzer::new(rate);
+        let above_samples = sine_wave(440.0, rate, 8.5, 0.00182 * std::f32::consts::SQRT_2);
+        let frames_above = an_above.push_samples(&above_samples);
+        assert!(!frames_above.last().unwrap().is_silent);
+
+        // Rapid silent <-> loud recovery across multiple cycles
+        let mut an_cycle = AudioAnalyzer::new(rate);
+        for cycle in 0..3 {
+            let sil = vec![0.0f32; (rate as usize) * 8 + 1600];
+            assert!(an_cycle.push_samples(&sil).last().unwrap().is_silent);
+
+            let loud = sine_wave(440.0, rate, 0.05, 0.6);
+            let lf = an_cycle.push_samples(&loud);
+            let last_loud = lf.last().unwrap();
+            assert!(!last_loud.is_silent, "cycle {cycle} did not recover");
+            assert!(last_loud.energy > 0.1, "cycle {cycle} energy too low");
+        }
+    }
+
+    #[test]
+    fn analyzer_handles_low_sample_rate_without_panic() {
+        let mut an_zero = AudioAnalyzer::new(0);
+        let _ = an_zero.push_samples(&vec![0.1f32; 2048]);
+
+        let mut an_4k = AudioAnalyzer::new(4000);
+        let frames = an_4k.push_samples(&vec![0.1f32; 2048]);
+        assert!(!frames.is_empty());
     }
 }

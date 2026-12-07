@@ -20,6 +20,10 @@ const MAX_BANK = 1.18;
 const MAX_NEIGHBOR_CANDIDATES = 24;
 const TOPOLOGICAL_K = 7;
 
+function clampFinite(v: number, min: number, max: number, fallback = 0): number {
+  return !Number.isFinite(v) ? fallback : v <= min ? min : v >= max ? max : v;
+}
+
 export class FlockSimulation {
   public readonly maxBirds: number;
   public count: number;
@@ -134,11 +138,11 @@ export class FlockSimulation {
 
     const att = this.attractors.update(h, audio, sens);
 
-    const effBass = audio.isSilent ? 0 : Math.min(1.5, Math.max(0, audio.bass) * sens);
-    const effMid = audio.isSilent ? 0 : Math.min(1.5, Math.max(0, audio.mid) * sens);
-    const effHigh = audio.isSilent ? 0 : Math.min(1.5, Math.max(0, audio.high) * sens);
-    const effEnergy = audio.isSilent ? 0 : Math.min(1.5, Math.max(0, audio.energy) * sens);
-    const effBeat = audio.isSilent ? 0 : Math.min(1.0, Math.max(0, audio.beat));
+    const effBass = audio.isSilent ? 0 : clampFinite(clampFinite(audio.bass, 0, 1, 0) * sens, 0, 1.5, 0);
+    const effMid = audio.isSilent ? 0 : clampFinite(clampFinite(audio.mid, 0, 1, 0) * sens, 0, 1.5, 0);
+    const effHigh = audio.isSilent ? 0 : clampFinite(clampFinite(audio.high, 0, 1, 0) * sens, 0, 1.5, 0);
+    const effEnergy = audio.isSilent ? 0 : clampFinite(clampFinite(audio.energy, 0, 1, 0) * sens, 0, 1.5, 0);
+    const effBeat = audio.isSilent ? 0 : clampFinite(audio.beat, 0, 1, 0);
 
     const n = this.count;
     const pos = this.pos;
@@ -437,7 +441,9 @@ export class FlockSimulation {
 
       // Centripetal banking angle from lateral acceleration
       const latAcc = (nvx * accZ - nvz * accX) / Math.max(speed, 1.0);
-      const targetBank = Math.max(-MAX_BANK, Math.min(MAX_BANK, Math.atan(latAcc * 0.085)));
+      const targetBank = Number.isFinite(latAcc)
+        ? clampFinite(Math.atan(latAcc * 0.085), -MAX_BANK, MAX_BANK, 0)
+        : 0;
       bank[i] += (targetBank - bank[i]) * bankDamp;
 
       // Natural flap-and-glide rhythm (soaring when diving/banking or in silent glide)
@@ -445,9 +451,11 @@ export class FlockSimulation {
       const bankBias = Math.abs(bank[i]) * 0.3;
       const rhythm = 0.5 + 0.5 * Math.sin(simTime * 1.15 + s * TWO_PI);
       const silenceGlideBias = audio.isSilent && silenceBehavior === 'glide' ? 0.45 : 0.0;
-      const targetGlide = Math.min(
+      const targetGlide = clampFinite(
+        rhythm * 0.48 + climbBias + bankBias + silenceGlideBias - effHigh * 0.25,
+        0.0,
         1.0,
-        Math.max(0.0, rhythm * 0.48 + climbBias + bankBias + silenceGlideBias - effHigh * 0.25),
+        0.2,
       );
       glideBlend[i] += (targetGlide - glideBlend[i]) * glideDamp;
 

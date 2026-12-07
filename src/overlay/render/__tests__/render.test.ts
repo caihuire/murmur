@@ -92,6 +92,27 @@ describe('createStarlingGeometry', () => {
     // Dorsal wing normals should point upward (+Y)
     expect(wingNormalYSum / wingVertCount).toBeGreaterThan(0.8);
 
+    // Every triangle index must be in-bounds and non-degenerate
+    for (let t = 0; t < index!.count; t += 3) {
+      const i0 = index!.getX(t);
+      const i1 = index!.getX(t + 1);
+      const i2 = index!.getX(t + 2);
+      expect(i0).toBeLessThan(pos.count);
+      expect(i1).toBeLessThan(pos.count);
+      expect(i2).toBeLessThan(pos.count);
+      const ax = pos.getX(i1) - pos.getX(i0);
+      const ay = pos.getY(i1) - pos.getY(i0);
+      const az = pos.getZ(i1) - pos.getZ(i0);
+      const bx = pos.getX(i2) - pos.getX(i0);
+      const by = pos.getY(i2) - pos.getY(i0);
+      const bz = pos.getZ(i2) - pos.getZ(i0);
+      const cx = ay * bz - az * by;
+      const cy = az * bx - ax * bz;
+      const cz = ax * by - ay * bx;
+      const area = 0.5 * Math.sqrt(cx * cx + cy * cy + cz * cz);
+      expect(area).toBeGreaterThan(1e-6);
+    }
+
     geom.dispose();
   });
 });
@@ -180,6 +201,12 @@ describe('writeInstanceMatrices', () => {
       expect(Math.abs(dotRU)).toBeLessThan(1e-4);
       expect(Math.abs(dotRF)).toBeLessThan(1e-4);
       expect(Math.abs(dotUF)).toBeLessThan(1e-4);
+
+      const det =
+        out[m + 0] * (out[m + 5] * out[m + 10] - out[m + 6] * out[m + 9]) -
+        out[m + 4] * (out[m + 1] * out[m + 10] - out[m + 2] * out[m + 9]) +
+        out[m + 8] * (out[m + 1] * out[m + 6] - out[m + 2] * out[m + 5]);
+      expect(det).toBeGreaterThan(0);
     }
   });
 });
