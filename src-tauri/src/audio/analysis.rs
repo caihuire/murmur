@@ -13,6 +13,9 @@ const AGC_DECAY: f32 = 0.994;
 const AGC_FLOOR: f32 = 0.002;
 const ONSET_HISTORY_LEN: usize = 300; // ~5.0 seconds at 60 Hz hop rate
 const BPM_UPDATE_INTERVAL_HOPS: usize = 15; // ~4 Hz BPM re-estimation
+const BPM_MIN: usize = 60;
+const BPM_MAX: usize = 180;
+const BPM_HIST_BINS: usize = BPM_MAX - BPM_MIN + 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,6 +25,8 @@ pub struct AudioFrame {
     pub high: f32,
     pub energy: f32,
     pub beat: f32,
+    #[serde(default)]
+    pub pulse: f32,
     #[serde(default)]
     pub bpm: f32,
     #[serde(default)]
@@ -46,6 +51,7 @@ impl AudioFrame {
             high: 0.0,
             energy: 0.0,
             beat: 0.0,
+            pulse: 0.0,
             bpm: 0.0,
             bpm_confidence: 0.0,
             arousal: 0.0,
@@ -84,6 +90,7 @@ pub struct AudioAnalyzer {
     agc_peak: f32,
     energy_smooth: f32,
     beat_value: f32,
+    pulse_env: f32,
     beat_rate_smooth: f32,
     arousal_smooth: f32,
     valence_smooth: f32,
@@ -92,8 +99,10 @@ pub struct AudioAnalyzer {
     onset_pos: usize,
     onset_filled: usize,
     hops_since_bpm: usize,
+    bpm_hist: [f32; BPM_HIST_BINS],
     bpm_smooth: f32,
     bpm_confidence: f32,
+    bpm_switch_streak: u8,
     cooldown_samples: usize,
     silence_samples: u64,
     is_silent: bool,
@@ -146,6 +155,7 @@ impl AudioAnalyzer {
             agc_peak: AGC_FLOOR,
             energy_smooth: 0.0,
             beat_value: 0.0,
+            pulse_env: 0.0,
             beat_rate_smooth: 0.0,
             arousal_smooth: 0.0,
             valence_smooth: 0.5,
@@ -154,8 +164,10 @@ impl AudioAnalyzer {
             onset_pos: 0,
             onset_filled: 0,
             hops_since_bpm: 0,
+            bpm_hist: [0.0; BPM_HIST_BINS],
             bpm_smooth: 0.0,
             bpm_confidence: 0.0,
+            bpm_switch_streak: 0,
             cooldown_samples: 0,
             silence_samples: 0,
             is_silent: false,
@@ -287,6 +299,21 @@ impl AudioAnalyzer {
             self.onset_filled += 1;
         }
 
+        // Continuous Groove / Pulse envelope follower (15ms fast attack, 180ms smooth release)
+        // Gives silky-smooth rhythmic surges on every genre without binary beat jitter.
+        let pulse_target = if rms >= SILENCE_RMS_THRESHOLD {
+            ((onset_strength * 3.2) + (bass * 0.35 + mid * 0.20) * self.energy_smooth).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let pulse_tau = if pulse_target > self.pulse_env {
+            0.015
+        } else {
+            0.180
+        };
+        let pulse_alpha = 1.0 - (-dt_secs / pulse_tau).exp();
+        self.pulse_env += pulse_alpha * (pulse_target - self.pulse_env);
+
         let flux_threshold = self.flux_mean * 1.48 + 0.085;
         let mut beat_triggered = false;
         if self.cooldown_samples == 0
@@ -350,6 +377,7 @@ impl AudioAnalyzer {
         if self.is_silent {
             self.energy_smooth = 0.0;
             self.beat_value = 0.0;
+            self.pulse_env = 0.0;
             self.bpm_confidence *= (-dt_secs / 1.5).exp();
             self.arousal_smooth *= (-dt_secs / 2.0).exp();
             self.valence_smooth += (0.5 - self.valence_smooth) * valence_alpha;
@@ -361,8 +389,9 @@ impl AudioAnalyzer {
                 high,
                 energy: self.energy_smooth.clamp(0.0, 1.0),
                 beat: self.beat_value.clamp(0.0, 1.0),
-                bpm: if self.bpm_confidence > 0.15 {
-                    self.bpm_smooth.clamp(55.0, 190.0)
+                pulse: self.pulse_env.clamp(0.0, 1.0),
+                bpm: if self.bpm_confidence > 0.22 {
+                    self.bpm_smooth.clamp(BPM_MIN as f32, BPM_MAX as f32)
                 } else {
                     0.0
                 },
@@ -378,16 +407,20 @@ impl AudioAnalyzer {
     fn update_bpm_estimate(&mut self) {
         let len = self.onset_filled;
         let hop_rate = (self.sample_rate as f32) / (self.hop_size as f32);
-        let lag_min = ((hop_rate * 60.0 / 180.0).round() as usize).max(4);
-        let lag_max = ((hop_rate * 60.0 / 60.0).round() as usize).min(ONSET_HISTORY_LEN / 2);
+        let lag_min = ((hop_rate * 60.0 / (BPM_MAX as f32)).round() as usize).max(4);
+        let lag_max = ((hop_rate * 60.0 / (BPM_MIN as f32)).round() as usize).min(ONSET_HISTORY_LEN / 2);
+
+        // Gently decay rolling tempo histogram
+        for bin in &mut self.bpm_hist {
+            *bin *= 0.90;
+        }
 
         if len < lag_max + 20 || lag_min >= lag_max {
             self.bpm_confidence *= 0.85;
             return;
         }
 
-        // Compute window mean and zero-mean AC energy so steady drones (flat onset curve)
-        // never produce false autocorrelation peaks.
+        // Zero-mean AC energy so steady drones produce zero autocorrelation
         let mut mean = 0.0f32;
         for i in 0..len {
             let idx = (self.onset_pos + ONSET_HISTORY_LEN - len + i) % ONSET_HISTORY_LEN;
@@ -408,34 +441,44 @@ impl AudioAnalyzer {
             return;
         }
 
-        let mut best_lag = lag_min;
-        let mut best_weighted = 0.0f32;
-        let mut best_raw_norm = 0.0f32;
-        let mut corr_vals = [0.0f32; ONSET_HISTORY_LEN / 2 + 2];
+        // Compute normalized autocorrelation across full range [lag_min/2 .. min(2*lag_max, len-20)]
+        // so harmonic comb summation can check both 2*lag (half-time) and lag/2 (double-time).
+        let corr_min = (lag_min / 2).max(2);
+        let corr_max = (lag_max * 2).min(len.saturating_sub(20)).min(ONSET_HISTORY_LEN - 1);
+        let mut corr_vals = [0.0f32; ONSET_HISTORY_LEN];
 
-        for lag in lag_min..=lag_max {
+        for lag in corr_min..=corr_max {
             let mut sum = 0.0f32;
             let count = len - lag;
             for i in 0..count {
                 sum += centered[i] * centered[i + lag];
             }
-            // Scale by overlap ratio so longer lags aren't unfairly penalized
-            let norm = (sum / energy0).max(0.0) * ((len as f32) / (count as f32)).sqrt();
-            corr_vals[lag] = norm;
+            corr_vals[lag] = (sum / energy0).max(0.0) * ((len as f32) / (count as f32)).sqrt();
+        }
 
-            // Gentle Gaussian tempo prior around 115 BPM (sigma = 55 BPM) to avoid octave-doubling
+        // Harmonic comb summation + gentle musical prior (centered ~118 BPM)
+        let mut best_lag = lag_min;
+        let mut best_comb = 0.0f32;
+        let mut best_raw = 0.0f32;
+
+        for lag in lag_min..=lag_max {
+            let r1 = corr_vals[lag];
+            let r_double = if lag * 2 <= corr_max { corr_vals[lag * 2] } else { 0.0 };
+            let r_half = if lag / 2 >= corr_min { corr_vals[lag / 2] } else { 0.0 };
+            let comb = r1 + 0.45 * r_double + 0.25 * r_half;
+
             let bpm_cand = hop_rate * 60.0 / (lag as f32);
-            let prior = (-0.5 * ((bpm_cand - 115.0) / 55.0).powi(2)).exp();
-            let weighted = norm * (0.72 + 0.28 * prior);
+            let prior = (-0.5 * ((bpm_cand - 118.0) / 52.0).powi(2)).exp();
+            let weighted = comb * (0.76 + 0.24 * prior);
 
-            if weighted > best_weighted {
-                best_weighted = weighted;
-                best_raw_norm = norm;
+            if weighted > best_comb {
+                best_comb = weighted;
+                best_raw = r1;
                 best_lag = lag;
             }
         }
 
-        // Parabolic sub-lag interpolation for higher BPM precision
+        // Parabolic sub-lag refinement
         let refined_lag = if best_lag > lag_min && best_lag < lag_max {
             let y0 = corr_vals[best_lag - 1];
             let y1 = corr_vals[best_lag];
@@ -451,15 +494,68 @@ impl AudioAnalyzer {
             best_lag as f32
         };
 
-        let est_bpm = (hop_rate * 60.0 / refined_lag).clamp(58.0, 185.0);
-        let conf_target = ((best_raw_norm - 0.14) / 0.50).clamp(0.0, 1.0);
-        self.bpm_confidence += (conf_target - self.bpm_confidence) * 0.35;
+        let mut est_bpm = (hop_rate * 60.0 / refined_lag).clamp(BPM_MIN as f32, BPM_MAX as f32);
+        let conf_target = ((best_raw - 0.14) / 0.48).clamp(0.0, 1.0);
+        self.bpm_confidence += (conf_target - self.bpm_confidence) * 0.30;
 
-        if conf_target > 0.18 {
-            if self.bpm_smooth < 40.0 {
-                self.bpm_smooth = est_bpm;
+        if conf_target <= 0.16 {
+            return;
+        }
+
+        // Octave-fold onto currently locked BPM if est_bpm is a 2x or 0.5x harmonic jump
+        if self.bpm_smooth >= BPM_MIN as f32 {
+            let ratio = est_bpm / self.bpm_smooth;
+            if (ratio - 2.0).abs() < 0.08 && est_bpm * 0.5 >= BPM_MIN as f32 {
+                est_bpm *= 0.5;
+            } else if (ratio - 0.5).abs() < 0.05 && est_bpm * 2.0 <= BPM_MAX as f32 {
+                est_bpm *= 2.0;
+            }
+        }
+
+        // Accumulate vote into rolling tempo histogram with +-2 BPM Gaussian kernel
+        let center_idx = (est_bpm.round() as isize) - (BPM_MIN as isize);
+        for d in -2isize..=2isize {
+            let idx = center_idx + d;
+            if idx >= 0 && (idx as usize) < BPM_HIST_BINS {
+                let w = match d.abs() {
+                    0 => 1.0,
+                    1 => 0.55,
+                    _ => 0.20,
+                };
+                self.bpm_hist[idx as usize] += conf_target * w;
+            }
+        }
+
+        // Find dominant histogram peak
+        let mut hist_best_idx = 0usize;
+        let mut hist_best_val = 0.0f32;
+        for (i, &val) in self.bpm_hist.iter().enumerate() {
+            if val > hist_best_val {
+                hist_best_val = val;
+                hist_best_idx = i;
+            }
+        }
+        let hist_bpm = (BPM_MIN + hist_best_idx) as f32;
+
+        // Hysteresis lock: track small drifts smoothly; only jump to a new tempo if it wins consistently
+        if self.bpm_smooth < BPM_MIN as f32 {
+            self.bpm_smooth = est_bpm;
+            self.bpm_switch_streak = 0;
+        } else if (hist_bpm - self.bpm_smooth).abs() <= 4.5 {
+            self.bpm_smooth += (est_bpm - self.bpm_smooth) * 0.14;
+            self.bpm_switch_streak = 0;
+        } else {
+            let cur_idx = ((self.bpm_smooth.round() as usize).saturating_sub(BPM_MIN))
+                .min(BPM_HIST_BINS - 1);
+            let cur_val = self.bpm_hist[cur_idx];
+            if hist_best_val > cur_val * 1.35 {
+                self.bpm_switch_streak = self.bpm_switch_streak.saturating_add(1);
+                if self.bpm_switch_streak >= 6 {
+                    self.bpm_smooth = hist_bpm;
+                    self.bpm_switch_streak = 0;
+                }
             } else {
-                self.bpm_smooth += (est_bpm - self.bpm_smooth) * 0.22;
+                self.bpm_switch_streak = 0;
             }
         }
     }

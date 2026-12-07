@@ -213,17 +213,23 @@ export class AttractorSystem {
     this.vortexSplitWeight += (rawVortex / wSum - this.vortexSplitWeight) * blendAlpha;
     this.tripleWeight += (rawTriple / wSum - this.tripleWeight) * blendAlpha;
 
-    // Advance trajectory phase smoothly with energy, mid tempo, arousal, beat pulse, and BPM
-    const effBeat = audio.isSilent || !Number.isFinite(audio.beat) ? 0 : clamp01(audio.beat);
+    // Advance trajectory phase smoothly with energy, mid, arousal, continuous pulse envelope, and locked BPM
+    const effPulse = audio.isSilent
+      ? 0
+      : clamp01(
+          (audio.pulse !== undefined && Number.isFinite(audio.pulse)
+            ? clamp01(audio.pulse)
+            : clamp01(audio.beat) * 0.6) * sens,
+        );
     const bpmConf =
       audio.isSilent || !Number.isFinite(audio.bpmConfidence) ? 0 : clamp01(audio.bpmConfidence ?? 0);
     const bpmVal =
       !audio.isSilent && Number.isFinite(audio.bpm) && (audio.bpm ?? 0) > 40 ? (audio.bpm ?? 0) : 0;
-    const tempoScale = bpmConf > 0.22 && bpmVal > 0 ? 1.0 + ((bpmVal - 110) / 110) * 0.45 * bpmConf : 1.0;
+    const tempoScale = bpmConf > 0.25 && bpmVal > 0 ? 1.0 + ((bpmVal - 110) / 110) * 0.40 * bpmConf : 1.0;
     this.phase +=
       h *
-      (0.42 + 0.50 * this.smoothEnergy + 0.28 * this.smoothMid + 0.22 * this.smoothArousal + 0.45 * effBeat) *
-      Math.max(0.65, Math.min(1.55, tempoScale));
+      (0.42 + 0.45 * this.smoothEnergy + 0.25 * this.smoothMid + 0.20 * this.smoothArousal + 0.55 * effPulse) *
+      Math.max(0.68, Math.min(1.50, tempoScale));
     const p = this.phase;
 
     // Mood-based vertical lift & horizontal breadth

@@ -427,17 +427,26 @@ export class FlockSimulation {
       }
     }
 
-    // 3. Audio-, beat-, BPM-, and mood-modulated flight parameters
+    // 3. Audio-, groove-pulse-, BPM-, and mood-modulated flight parameters
     const effBpmConf = audio.isSilent
       ? 0
       : clampFinite(audio.bpmConfidence ?? 0, 0, 1, 0);
     const effBpm =
-      !audio.isSilent && effBpmConf > 0.22
+      !audio.isSilent && effBpmConf > 0.25
         ? clampFinite(audio.bpm ?? 0, 0, 200, 0)
         : 0;
     const tempoNorm =
       effBpm > 40 ? clampFinite((effBpm - 105) / 55, -0.75, 1.0, 0) * effBpmConf : 0;
-    const beatSpeedSurge = effBeat * (4.5 + 2.2 * sens);
+    const effPulse = audio.isSilent
+      ? 0
+      : clampFinite(
+          (audio.pulse !== undefined ? clampFinite(audio.pulse, 0, 1, 0) : effBeat * 0.7) *
+            (0.65 + 0.35 * sens),
+          0,
+          1.2,
+          0,
+        );
+    const grooveSpeedSurge = effPulse * 6.5 + effBeat * 2.2;
 
     const sepWeight = 2.1 + 0.35 * effBass;
     const alignWeight = 1.2 + 1.1 * effMid;
@@ -450,7 +459,7 @@ export class FlockSimulation {
             MAX_SPEED,
             Math.max(
               11.0,
-              15.5 + 8.5 * effMid + 4.0 * effEnergy + moodSpeedDelta + tempoNorm * 5.2 + beatSpeedSurge,
+              15.5 + 8.0 * effMid + 3.8 * effEnergy + moodSpeedDelta + tempoNorm * 5.0 + grooveSpeedSurge,
             ),
           );
 
@@ -458,7 +467,7 @@ export class FlockSimulation {
     const baseFlapFreq =
       audio.isSilent && silenceBehavior === 'glide'
         ? 5.8
-        : 7.5 + 8.0 * effHigh + 3.5 * effEnergy + 2.0 * effArousal + tempoNorm * 2.2 + effBeat * 2.5;
+        : 7.5 + 7.5 * effHigh + 3.2 * effEnergy + 1.8 * effArousal + tempoNorm * 2.0 + effPulse * 3.2;
     const moodGlideBias = (1.0 - effArousal) * 0.18 + (0.5 - effValence) * 0.14;
 
     // Update zero-allocation live diagnostics snapshot for optional on-screen HUD
