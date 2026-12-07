@@ -128,7 +128,7 @@ function ensureLoopRunning(): void {
 
 function applyConfig(next: AppConfig): void {
   config = clampConfig(next);
-  sim.setCount(config.flockSize);
+  sim.setCount(config.flockSize, config.dynamicFlockSize);
   renderer.updateConfig(config);
   if (canRun()) {
     hud.setVisible(config.showHud);

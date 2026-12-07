@@ -191,7 +191,11 @@ export class MurmurationRenderer {
     this.config = { ...cfg };
 
     const clampedCount = Math.min(MAX_BIRDS, Math.max(1, Math.round(cfg.flockSize)));
-    this.mesh.count = clampedCount;
+    if (cfg.dynamicFlockSize) {
+      this.mesh.count = Math.min(this.mesh.count, clampedCount);
+    } else {
+      this.mesh.count = clampedCount;
+    }
 
     const isLuminous = cfg.visualMode === 'luminous';
     this.uniforms.uVisualMode.value = isLuminous ? 1.0 : 0.0;

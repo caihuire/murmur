@@ -401,6 +401,11 @@ describe('FlockSimulation', () => {
     expect(calmCount).toBeGreaterThanOrEqual(400);
     assertFiniteAndBounded(sim);
 
+    // Calling setCount(1500, true) on unrelated config changes must NOT flash inactive birds back to 1500
+    sim.setCount(1500, true);
+    expect(sim.count).toBe(calmCount);
+    expect(sim.birdAlpha[calmCount]).toBeLessThanOrEqual(0.002);
+
     // 2. High-arousal bright chorus -> flock smoothly grows back near maxCap with fading-in birds
     const intenseMood = makeAudio({
       bass: 0.9,

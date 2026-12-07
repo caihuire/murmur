@@ -196,13 +196,29 @@ export class FlockSimulation {
     }
   }
 
-  public setCount(n: number): void {
+  public setCount(n: number, dynamicFlockSize = false): void {
     if (!Number.isFinite(n)) return;
     const clamped = Math.min(this.maxBirds, Math.max(1, Math.round(n)));
     const prevCount = this.count;
     this.maxCap = clamped;
+
+    if (dynamicFlockSize) {
+      // Never flash inactive birds up to maxCap when another setting changes;
+      // only clamp active/target counts down if the user lowered the cap below current count.
+      if (this.count > clamped) {
+        this.count = clamped;
+      }
+      if (this.targetCount > clamped) {
+        this.targetCount = clamped;
+      }
+      if (this.smoothedTargetCount > clamped) {
+        this.smoothedTargetCount = clamped;
+      }
+      return;
+    }
+
     this.targetCount = clamped;
-    this.smoothedTargetCount = Math.min(clamped, Math.max(1, this.smoothedTargetCount));
+    this.smoothedTargetCount = clamped;
     if (clamped > prevCount) {
       for (let i = prevCount; i < clamped; i++) {
         this.birdAlpha[i] = 1.0;
