@@ -456,5 +456,30 @@ describe('FlockSimulation', () => {
     expect(sim.diagnostics.maxCap).toBe(1500);
     expect(sim.diagnostics.dynamicFlockSize).toBe(true);
     expect(sim.diagnostics.cruiseSpeed).toBeGreaterThan(20);
+
+    // Beat surges and higher BPM increase cruiseSpeed measurably
+    const baseAudio = makeAudio({
+      bass: 0.4,
+      mid: 0.4,
+      high: 0.3,
+      energy: 0.4,
+      beat: 0.0,
+      bpm: 75,
+      bpmConfidence: 0.85,
+      arousal: 0.4,
+      valence: 0.5,
+    });
+    sim.step(1 / 60, baseAudio, 1.0, 'fade', false);
+    const slowSpeed = sim.diagnostics.cruiseSpeed;
+
+    sim.step(
+      1 / 60,
+      { ...baseAudio, bpm: 165, beat: 1.0 },
+      1.0,
+      'fade',
+      false,
+    );
+    expect(sim.diagnostics.cruiseSpeed).toBeGreaterThan(slowSpeed + 8.0);
+    expect(sim.diagnostics.bpm).toBe(165);
   });
 });

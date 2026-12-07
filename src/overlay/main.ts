@@ -29,6 +29,8 @@ function makeSilentAudio(): AudioFrame {
     high: 0,
     energy: 0,
     beat: 0,
+    bpm: 0,
+    bpmConfidence: 0,
     arousal: 0,
     valence: 0.5,
     isSilent: true,
@@ -158,6 +160,8 @@ function tick(now: number): void {
     currentAudio.high = currentAudio.high * decay < 0.001 ? 0 : currentAudio.high * decay;
     currentAudio.energy = currentAudio.energy * decay < 0.001 ? 0 : currentAudio.energy * decay;
     currentAudio.beat = currentAudio.beat * decay < 0.001 ? 0 : currentAudio.beat * decay;
+    const prevBpmConf = currentAudio.bpmConfidence ?? 0;
+    currentAudio.bpmConfidence = prevBpmConf * decay < 0.001 ? 0 : prevBpmConf * decay;
     const prevArousal = currentAudio.arousal ?? 0;
     currentAudio.arousal = prevArousal * decay < 0.001 ? 0 : prevArousal * decay;
     const prevValence = currentAudio.valence ?? 0.5;

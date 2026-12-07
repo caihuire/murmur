@@ -11,6 +11,8 @@ const BEAT_COOLDOWN_SECS: f64 = 0.180;
 const AGC_ATTACK: f32 = 0.35;
 const AGC_DECAY: f32 = 0.994;
 const AGC_FLOOR: f32 = 0.002;
+const ONSET_HISTORY_LEN: usize = 300; // ~5.0 seconds at 60 Hz hop rate
+const BPM_UPDATE_INTERVAL_HOPS: usize = 15; // ~4 Hz BPM re-estimation
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +22,10 @@ pub struct AudioFrame {
     pub high: f32,
     pub energy: f32,
     pub beat: f32,
+    #[serde(default)]
+    pub bpm: f32,
+    #[serde(default)]
+    pub bpm_confidence: f32,
     #[serde(default)]
     pub arousal: f32,
     #[serde(default = "default_valence")]
@@ -40,6 +46,8 @@ impl AudioFrame {
             high: 0.0,
             energy: 0.0,
             beat: 0.0,
+            bpm: 0.0,
+            bpm_confidence: 0.0,
             arousal: 0.0,
             valence: 0.5,
             is_silent: true,
@@ -69,7 +77,7 @@ pub struct AudioAnalyzer {
     fft: Arc<dyn Fft<f32>>,
     fft_buf: Vec<Complex<f32>>,
     mag_buf: Vec<f32>,
-    prev_mag: Vec<f32>,
+    prev_log_mag: Vec<f32>,
     bass_bins: (usize, usize),
     mid_bins: (usize, usize),
     high_bins: (usize, usize),
@@ -80,6 +88,12 @@ pub struct AudioAnalyzer {
     arousal_smooth: f32,
     valence_smooth: f32,
     flux_mean: f32,
+    onset_history: [f32; ONSET_HISTORY_LEN],
+    onset_pos: usize,
+    onset_filled: usize,
+    hops_since_bpm: usize,
+    bpm_smooth: f32,
+    bpm_confidence: f32,
     cooldown_samples: usize,
     silence_samples: u64,
     is_silent: bool,
@@ -125,7 +139,7 @@ impl AudioAnalyzer {
             fft,
             fft_buf: vec![Complex::new(0.0, 0.0); FFT_SIZE],
             mag_buf: vec![0.0; nyquist_bins],
-            prev_mag: vec![0.0; nyquist_bins],
+            prev_log_mag: vec![0.0; nyquist_bins],
             bass_bins: (bass_start, bass_end),
             mid_bins: (mid_start, mid_end),
             high_bins: (high_start, high_end),
@@ -136,6 +150,12 @@ impl AudioAnalyzer {
             arousal_smooth: 0.0,
             valence_smooth: 0.5,
             flux_mean: 0.0,
+            onset_history: [0.0; ONSET_HISTORY_LEN],
+            onset_pos: 0,
+            onset_filled: 0,
+            hops_since_bpm: 0,
+            bpm_smooth: 0.0,
+            bpm_confidence: 0.0,
             cooldown_samples: 0,
             silence_samples: 0,
             is_silent: false,
@@ -229,23 +249,45 @@ impl AudioAnalyzer {
         };
         self.energy_smooth += energy_alpha * (energy_target - self.energy_smooth);
 
-        // Positive half-wave rectified spectral flux onset detector on low + mid bins
+        // Dual-band log-compressed positive spectral flux (catches both drums & soft acoustic plucks)
         // Cooldown tracked strictly in sample/hop audio time
         self.cooldown_samples = self.cooldown_samples.saturating_sub(self.hop_size);
         let dt_secs = (self.hop_size as f32) / (self.sample_rate as f32);
         self.beat_value *= (-dt_secs / 0.12).exp();
 
-        let mut flux = 0.0f32;
+        let mut low_flux = 0.0f32;
+        let mut mid_flux = 0.0f32;
+        let log_gain = 12.0 / denom;
         for k in self.bass_bins.0..self.mid_bins.1 {
-            let diff = self.mag_buf[k] - self.prev_mag[k];
+            let log_m = (1.0 + self.mag_buf[k] * log_gain).ln();
+            let diff = log_m - self.prev_log_mag[k];
             if diff > 0.0 {
-                flux += diff;
+                if k < self.bass_bins.1 {
+                    low_flux += diff;
+                } else {
+                    mid_flux += diff;
+                }
             }
+            self.prev_log_mag[k] = log_m;
         }
-        self.prev_mag.copy_from_slice(&self.mag_buf);
 
-        let norm_flux = flux / denom;
-        let flux_threshold = self.flux_mean * 1.5 + 0.35;
+        // Normalize by bin count so percussive bass and harmonic mid contribute balanced onset strength
+        let low_bins = (self.bass_bins.1.saturating_sub(self.bass_bins.0)).max(1) as f32;
+        let mid_bins = (self.mid_bins.1.saturating_sub(self.mid_bins.0)).max(1) as f32;
+        let norm_flux = (low_flux / low_bins) * 1.65 + (mid_flux / mid_bins) * 1.15;
+
+        let onset_strength = if rms >= SILENCE_RMS_THRESHOLD {
+            (norm_flux - self.flux_mean * 0.85).max(0.0)
+        } else {
+            0.0
+        };
+        self.onset_history[self.onset_pos] = onset_strength;
+        self.onset_pos = (self.onset_pos + 1) % ONSET_HISTORY_LEN;
+        if self.onset_filled < ONSET_HISTORY_LEN {
+            self.onset_filled += 1;
+        }
+
+        let flux_threshold = self.flux_mean * 1.48 + 0.085;
         let mut beat_triggered = false;
         if self.cooldown_samples == 0
             && rms >= SILENCE_RMS_THRESHOLD
@@ -257,6 +299,13 @@ impl AudioAnalyzer {
                 (BEAT_COOLDOWN_SECS * (self.sample_rate as f64)).round() as usize;
         }
         self.flux_mean = self.flux_mean * 0.88 + norm_flux * 0.12;
+
+        // Autocorrelation BPM estimator over continuous onset envelope (works on drums & acoustic tracks)
+        self.hops_since_bpm += 1;
+        if self.hops_since_bpm >= BPM_UPDATE_INTERVAL_HOPS {
+            self.hops_since_bpm = 0;
+            self.update_bpm_estimate();
+        }
 
         // Mood analysis (arousal: calm <-> intense, valence: warm/dark <-> bright/uplifting)
         // Rolling beat density (beats/sec, 3.0 bps -> 1.0)
@@ -301,6 +350,7 @@ impl AudioAnalyzer {
         if self.is_silent {
             self.energy_smooth = 0.0;
             self.beat_value = 0.0;
+            self.bpm_confidence *= (-dt_secs / 1.5).exp();
             self.arousal_smooth *= (-dt_secs / 2.0).exp();
             self.valence_smooth += (0.5 - self.valence_smooth) * valence_alpha;
             AudioFrame::zero_silent(capture_epoch_ms)
@@ -311,10 +361,105 @@ impl AudioAnalyzer {
                 high,
                 energy: self.energy_smooth.clamp(0.0, 1.0),
                 beat: self.beat_value.clamp(0.0, 1.0),
+                bpm: if self.bpm_confidence > 0.15 {
+                    self.bpm_smooth.clamp(55.0, 190.0)
+                } else {
+                    0.0
+                },
+                bpm_confidence: self.bpm_confidence.clamp(0.0, 1.0),
                 arousal: self.arousal_smooth.clamp(0.0, 1.0),
                 valence: self.valence_smooth.clamp(0.0, 1.0),
                 is_silent: false,
                 capture_epoch_ms,
+            }
+        }
+    }
+
+    fn update_bpm_estimate(&mut self) {
+        let len = self.onset_filled;
+        let hop_rate = (self.sample_rate as f32) / (self.hop_size as f32);
+        let lag_min = ((hop_rate * 60.0 / 180.0).round() as usize).max(4);
+        let lag_max = ((hop_rate * 60.0 / 60.0).round() as usize).min(ONSET_HISTORY_LEN / 2);
+
+        if len < lag_max + 20 || lag_min >= lag_max {
+            self.bpm_confidence *= 0.85;
+            return;
+        }
+
+        // Compute window mean and zero-mean AC energy so steady drones (flat onset curve)
+        // never produce false autocorrelation peaks.
+        let mut mean = 0.0f32;
+        for i in 0..len {
+            let idx = (self.onset_pos + ONSET_HISTORY_LEN - len + i) % ONSET_HISTORY_LEN;
+            mean += self.onset_history[idx];
+        }
+        mean /= len as f32;
+
+        let mut energy0 = 0.0f32;
+        let mut centered = [0.0f32; ONSET_HISTORY_LEN];
+        for i in 0..len {
+            let idx = (self.onset_pos + ONSET_HISTORY_LEN - len + i) % ONSET_HISTORY_LEN;
+            let v = self.onset_history[idx] - mean;
+            centered[i] = v;
+            energy0 += v * v;
+        }
+        if energy0 < 0.002 {
+            self.bpm_confidence *= 0.65;
+            return;
+        }
+
+        let mut best_lag = lag_min;
+        let mut best_weighted = 0.0f32;
+        let mut best_raw_norm = 0.0f32;
+        let mut corr_vals = [0.0f32; ONSET_HISTORY_LEN / 2 + 2];
+
+        for lag in lag_min..=lag_max {
+            let mut sum = 0.0f32;
+            let count = len - lag;
+            for i in 0..count {
+                sum += centered[i] * centered[i + lag];
+            }
+            // Scale by overlap ratio so longer lags aren't unfairly penalized
+            let norm = (sum / energy0).max(0.0) * ((len as f32) / (count as f32)).sqrt();
+            corr_vals[lag] = norm;
+
+            // Gentle Gaussian tempo prior around 115 BPM (sigma = 55 BPM) to avoid octave-doubling
+            let bpm_cand = hop_rate * 60.0 / (lag as f32);
+            let prior = (-0.5 * ((bpm_cand - 115.0) / 55.0).powi(2)).exp();
+            let weighted = norm * (0.72 + 0.28 * prior);
+
+            if weighted > best_weighted {
+                best_weighted = weighted;
+                best_raw_norm = norm;
+                best_lag = lag;
+            }
+        }
+
+        // Parabolic sub-lag interpolation for higher BPM precision
+        let refined_lag = if best_lag > lag_min && best_lag < lag_max {
+            let y0 = corr_vals[best_lag - 1];
+            let y1 = corr_vals[best_lag];
+            let y2 = corr_vals[best_lag + 1];
+            let denom = y0 - 2.0 * y1 + y2;
+            if denom.abs() > 1e-6 {
+                let offset = (0.5 * (y0 - y2) / denom).clamp(-0.5, 0.5);
+                (best_lag as f32) + offset
+            } else {
+                best_lag as f32
+            }
+        } else {
+            best_lag as f32
+        };
+
+        let est_bpm = (hop_rate * 60.0 / refined_lag).clamp(58.0, 185.0);
+        let conf_target = ((best_raw_norm - 0.14) / 0.50).clamp(0.0, 1.0);
+        self.bpm_confidence += (conf_target - self.bpm_confidence) * 0.35;
+
+        if conf_target > 0.18 {
+            if self.bpm_smooth < 40.0 {
+                self.bpm_smooth = est_bpm;
+            } else {
+                self.bpm_smooth += (est_bpm - self.bpm_smooth) * 0.22;
             }
         }
     }
@@ -594,6 +739,55 @@ mod tests {
             "expected higher valence/brightness for 3.5kHz vs 120Hz: bright={}, calm={}",
             bright_last.valence,
             calm_last.valence
+        );
+    }
+
+    #[test]
+    fn analyzer_acoustic_soft_pluck_bpm_detection_and_drone_rejection() {
+        let rate = 48_000u32;
+
+        // 1. Soft, drumless acoustic-style 90 BPM harmonic plucks (every 0.6667s, 440Hz + 660Hz, low amp)
+        let duration_secs = 5.5f32;
+        let n = (rate as f32 * duration_secs) as usize;
+        let beat_period = 60.0 / 90.0; // 0.6667 s
+        let mut acoustic = vec![0.0f32; n];
+        for (i, slot) in acoustic.iter_mut().enumerate() {
+            let t = i as f32 / rate as f32;
+            let phase_in_beat = t % beat_period;
+            // Soft guitar/piano-like envelope: 8ms attack, 180ms exponential decay
+            let env = if phase_in_beat < 0.008 {
+                phase_in_beat / 0.008
+            } else {
+                (-(phase_in_beat - 0.008) / 0.18).exp()
+            };
+            let chord = (2.0 * PI * 440.0 * t).sin() * 0.65 + (2.0 * PI * 660.0 * t).sin() * 0.35;
+            *slot = 0.08 * env * chord;
+        }
+
+        let mut an_acoustic = AudioAnalyzer::new(rate);
+        let frames = an_acoustic.push_samples(&acoustic);
+        let last = frames.last().expect("acoustic frames");
+        assert!(
+            last.bpm_confidence > 0.25,
+            "expected rhythmic confidence on 90 BPM acoustic plucks, got {}",
+            last.bpm_confidence
+        );
+        assert!(
+            (last.bpm - 90.0).abs() < 8.0,
+            "expected ~90 BPM on acoustic plucks, got {} BPM (conf={})",
+            last.bpm,
+            last.bpm_confidence
+        );
+
+        // 2. Beatless steady drone -> low BPM confidence
+        let mut an_drone = AudioAnalyzer::new(rate);
+        let drone = sine_wave(220.0, rate, 5.5, 0.25);
+        let drone_frames = an_drone.push_samples(&drone);
+        let drone_last = drone_frames.last().expect("drone frames");
+        assert!(
+            drone_last.bpm_confidence < 0.25,
+            "expected low BPM confidence on beatless drone, got {}",
+            drone_last.bpm_confidence
         );
     }
 }

@@ -4,6 +4,8 @@ export interface AudioFrame {
   high: number;           // 0..1 normalized (2000–12000 Hz)
   energy: number;         // 0..1 overall smoothed energy
   beat: number;           // 0..1 decaying onset impulse (1.0 on beat hit)
+  bpm?: number;           // estimated tempo in BPM (0 when beatless/silent)
+  bpmConfidence?: number; // 0..1 rhythmic periodicity confidence
   arousal?: number;       // 0..1 rolling calm <-> intense mood score
   valence?: number;       // 0..1 rolling dark/warm <-> bright/uplifting mood score
   isSilent: boolean;      // true after RMS < -55 dBFS for 8 continuous seconds

@@ -42,6 +42,8 @@ export interface FlockDiagnostics {
   formation: FormationLabel;
   arousal: number;
   valence: number;
+  bpm: number;
+  bpmConfidence: number;
   activeCount: number;
   targetCount: number;
   maxCap: number;
@@ -98,6 +100,8 @@ export class FlockSimulation {
     formation: 'Orbital Drift',
     arousal: 0,
     valence: 0.5,
+    bpm: 0,
+    bpmConfidence: 0,
     activeCount: 1500,
     targetCount: 1500,
     maxCap: 1500,
@@ -423,7 +427,18 @@ export class FlockSimulation {
       }
     }
 
-    // 3. Audio- and mood-modulated flight parameters
+    // 3. Audio-, beat-, BPM-, and mood-modulated flight parameters
+    const effBpmConf = audio.isSilent
+      ? 0
+      : clampFinite(audio.bpmConfidence ?? 0, 0, 1, 0);
+    const effBpm =
+      !audio.isSilent && effBpmConf > 0.22
+        ? clampFinite(audio.bpm ?? 0, 0, 200, 0)
+        : 0;
+    const tempoNorm =
+      effBpm > 40 ? clampFinite((effBpm - 105) / 55, -0.75, 1.0, 0) * effBpmConf : 0;
+    const beatSpeedSurge = effBeat * (4.5 + 2.2 * sens);
+
     const sepWeight = 2.1 + 0.35 * effBass;
     const alignWeight = 1.2 + 1.1 * effMid;
     const cohWeight = 0.55 + 1.05 * effBass + 0.45 * effEnergy;
@@ -431,13 +446,19 @@ export class FlockSimulation {
     const cruiseSpeed =
       audio.isSilent && silenceBehavior === 'glide'
         ? 13.5
-        : Math.max(12.0, 16.5 + 9.5 * effMid + 4.5 * effEnergy + moodSpeedDelta);
+        : Math.min(
+            MAX_SPEED,
+            Math.max(
+              11.0,
+              15.5 + 8.5 * effMid + 4.0 * effEnergy + moodSpeedDelta + tempoNorm * 5.2 + beatSpeedSurge,
+            ),
+          );
 
     const turbAmp = 1.6 + 6.5 * effHigh + 3.0 * effEnergy;
     const baseFlapFreq =
       audio.isSilent && silenceBehavior === 'glide'
         ? 5.8
-        : 7.5 + 8.5 * effHigh + 3.5 * effEnergy + 2.0 * effArousal;
+        : 7.5 + 8.0 * effHigh + 3.5 * effEnergy + 2.0 * effArousal + tempoNorm * 2.2 + effBeat * 2.5;
     const moodGlideBias = (1.0 - effArousal) * 0.18 + (0.5 - effValence) * 0.14;
 
     // Update zero-allocation live diagnostics snapshot for optional on-screen HUD
@@ -446,6 +467,8 @@ export class FlockSimulation {
     diag.formation = att.dominantFormation;
     diag.arousal = effArousal;
     diag.valence = effValence;
+    diag.bpm = effBpm;
+    diag.bpmConfidence = effBpmConf;
     diag.activeCount = this.count;
     diag.targetCount = this.targetCount;
     diag.maxCap = cap;

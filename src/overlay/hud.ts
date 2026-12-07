@@ -27,6 +27,7 @@ export class OverlayHud {
   private readonly moodEl: HTMLElement | null;
   private readonly formationEl: HTMLElement | null;
   private readonly flockEl: HTMLElement | null;
+  private readonly bpmEl: HTMLElement | null;
   private readonly beatEl: HTMLElement | null;
   private readonly barBass: HTMLElement | null;
   private readonly barMid: HTMLElement | null;
@@ -47,6 +48,7 @@ export class OverlayHud {
     this.moodEl = document.getElementById('hud-mood');
     this.formationEl = document.getElementById('hud-formation');
     this.flockEl = document.getElementById('hud-flock');
+    this.bpmEl = document.getElementById('hud-bpm');
     this.beatEl = document.getElementById('hud-beat');
     this.barBass = document.getElementById('hud-bar-bass');
     this.barMid = document.getElementById('hud-bar-mid');
@@ -104,6 +106,15 @@ export class OverlayHud {
       const active = diag.activeCount.toLocaleString('en-US');
       const cap = diag.maxCap.toLocaleString('en-US');
       this.flockEl.textContent = diag.dynamicFlockSize ? `${active} / ${cap}` : `${cap} (Fixed)`;
+    }
+    if (this.bpmEl) {
+      if (!audio.isSilent && diag.bpm > 40 && diag.bpmConfidence > 0.22) {
+        this.bpmEl.textContent = `${Math.round(diag.bpm)} BPM`;
+        this.bpmEl.className = 'hud-val';
+      } else {
+        this.bpmEl.textContent = '-- BPM';
+        this.bpmEl.className = 'hud-label';
+      }
     }
     if (this.beatEl) {
       this.beatEl.classList.toggle('is-hit', !audio.isSilent && audio.beat > 0.55);
