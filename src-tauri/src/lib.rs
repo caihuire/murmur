@@ -4,7 +4,7 @@ pub mod tray;
 pub mod window;
 
 use audio::AudioStatus;
-use config::{AppConfig, LayerSetting};
+use config::{AppConfig, LayerSetting, StageTheme, VisualMode};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,16 +24,33 @@ struct CursorPayload {
 
 pub struct OcclusionState(pub Arc<AtomicBool>);
 
+/// The most recent non-Stage overlay layer (`Desktop` or `Topmost`), restored on exiting Stage
+/// and written to disk in place of `Stage`.
+pub struct LastOverlayLayer(pub Mutex<LayerSetting>);
+
+pub(crate) fn get_last_overlay_layer(app: &AppHandle) -> LayerSetting {
+    app.try_state::<LastOverlayLayer>()
+        .and_then(|s| s.0.lock().ok().map(|g| *g))
+        .filter(|l| *l != LayerSetting::Stage)
+        .unwrap_or(LayerSetting::Desktop)
+}
+
 pub fn layer_setting_to_mode(setting: LayerSetting) -> LayerMode {
     match setting {
         LayerSetting::Desktop => LayerMode::Desktop,
         LayerSetting::Topmost => LayerMode::Topmost,
+        LayerSetting::Stage => LayerMode::Stage,
     }
 }
 
 pub(crate) fn apply_config_update(app: &AppHandle, mut next: AppConfig) -> Result<AppConfig, String> {
     next.clamp();
-    next.save()?;
+
+    let persist_layer = if next.layer_mode != LayerSetting::Stage {
+        next.layer_mode
+    } else {
+        get_last_overlay_layer(app)
+    };
 
     let prev_layer = {
         let state = app.state::<Mutex<AppConfig>>();
@@ -49,6 +66,18 @@ pub(crate) fn apply_config_update(app: &AppHandle, mut next: AppConfig) -> Resul
         }
     }
 
+    if let Err(e) = next.save_with_fallback(persist_layer) {
+        eprintln!("[murmur] failed to persist config: {e}");
+    }
+
+    if next.layer_mode != LayerSetting::Stage {
+        if let Some(last_state) = app.try_state::<LastOverlayLayer>() {
+            if let Ok(mut guard) = last_state.0.lock() {
+                *guard = next.layer_mode;
+            }
+        }
+    }
+
     {
         let state = app.state::<Mutex<AppConfig>>();
         let mut guard = state
@@ -57,7 +86,7 @@ pub(crate) fn apply_config_update(app: &AppHandle, mut next: AppConfig) -> Resul
         *guard = next.clone();
     }
 
-    if next.layer_mode == LayerSetting::Topmost {
+    if next.layer_mode != LayerSetting::Desktop {
         if let Some(occlusion) = app.try_state::<OcclusionState>() {
             if occlusion.0.swap(false, Ordering::SeqCst) {
                 let _ = app.emit("occlusion-changed", false);
@@ -84,6 +113,52 @@ fn get_config(state: State<'_, Mutex<AppConfig>>) -> AppConfig {
 #[tauri::command]
 fn update_config(app: AppHandle, config: AppConfig) -> Result<AppConfig, String> {
     apply_config_update(&app, config)
+}
+
+fn mutate_config(
+    app: &AppHandle,
+    mutator: impl FnOnce(&mut AppConfig),
+) -> Result<AppConfig, String> {
+    let mut next = {
+        let state = app.state::<Mutex<AppConfig>>();
+        let guard = state
+            .lock()
+            .map_err(|_| "failed to lock AppConfig state".to_string())?;
+        guard.clone()
+    };
+    mutator(&mut next);
+    apply_config_update(app, next)
+}
+
+#[tauri::command]
+fn set_stage_theme(app: AppHandle, theme: StageTheme) -> Result<AppConfig, String> {
+    mutate_config(&app, |cfg| cfg.stage_theme = theme)
+}
+
+#[tauri::command]
+fn toggle_pause(app: AppHandle) -> Result<AppConfig, String> {
+    mutate_config(&app, |cfg| cfg.paused = !cfg.paused)
+}
+
+#[tauri::command]
+fn toggle_visual_mode(app: AppHandle) -> Result<AppConfig, String> {
+    mutate_config(&app, |cfg| {
+        cfg.visual_mode = match cfg.visual_mode {
+            VisualMode::Starlings => VisualMode::Luminous,
+            VisualMode::Luminous => VisualMode::Starlings,
+        };
+    })
+}
+
+#[tauri::command]
+fn open_settings(app: AppHandle) {
+    tray::show_settings_popover(&app, None);
+}
+
+#[tauri::command]
+fn exit_stage(app: AppHandle) -> Result<AppConfig, String> {
+    let fallback = get_last_overlay_layer(&app);
+    mutate_config(&app, |cfg| cfg.layer_mode = fallback)
 }
 
 #[tauri::command]
@@ -157,11 +232,27 @@ fn start_cursor_poll_thread(app: AppHandle, overlay_hwnd: isize, occlusion: Arc<
                     continue;
                 }
 
-                let (paused, enabled) = app
+                let (paused, enabled, layer_mode) = app
                     .state::<Mutex<AppConfig>>()
                     .lock()
-                    .map(|guard| (guard.paused, guard.cursor_interact))
-                    .unwrap_or((false, true));
+                    .map(|guard| (guard.paused, guard.cursor_interact, guard.layer_mode))
+                    .unwrap_or((false, true, LayerSetting::Desktop));
+
+                // Stage receives native DOM pointer events directly; no IPC cursor polling.
+                if layer_mode == LayerSetting::Stage {
+                    if last_active {
+                        last_active = false;
+                        let _ = app.emit(
+                            "cursor-move",
+                            CursorPayload {
+                                nx: last_nx,
+                                ny: last_ny,
+                                active: false,
+                            },
+                        );
+                    }
+                    continue;
+                }
 
                 if paused || !enabled {
                     if last_active {
@@ -220,6 +311,7 @@ pub fn run() {
             let initial_config = AppConfig::load();
             let initial_layer = layer_setting_to_mode(initial_config.layer_mode);
             app.manage(Mutex::new(initial_config.clone()));
+            app.manage(LastOverlayLayer(Mutex::new(initial_config.layer_mode)));
 
             let occlusion_flag = Arc::new(AtomicBool::new(false));
             app.manage(OcclusionState(Arc::clone(&occlusion_flag)));
@@ -252,7 +344,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_config,
             update_config,
-            get_audio_status
+            get_audio_status,
+            set_stage_theme,
+            toggle_pause,
+            toggle_visual_mode,
+            open_settings,
+            exit_stage
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -271,6 +368,10 @@ mod tests {
         assert_eq!(
             layer_setting_to_mode(LayerSetting::Topmost),
             LayerMode::Topmost
+        );
+        assert_eq!(
+            layer_setting_to_mode(LayerSetting::Stage),
+            LayerMode::Stage
         );
     }
 }

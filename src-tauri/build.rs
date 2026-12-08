@@ -6,6 +6,11 @@ fn main() {
             "get_config",
             "update_config",
             "get_audio_status",
+            "set_stage_theme",
+            "toggle_pause",
+            "toggle_visual_mode",
+            "open_settings",
+            "exit_stage",
         ]),
     ))
     .expect("failed to run tauri-build");

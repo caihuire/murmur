@@ -14,6 +14,15 @@ pub enum VisualMode {
 pub enum LayerSetting {
     Desktop,
     Topmost,
+    Stage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StageTheme {
+    DuskMarsh,
+    TwilightLake,
+    GoldenEstuary,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +45,7 @@ pub struct AppConfig {
     pub paused: bool,
     pub visual_mode: VisualMode,
     pub layer_mode: LayerSetting,
+    pub stage_theme: StageTheme,
     pub starling_tint: StarlingTint,
     pub opacity: f32,
     pub flock_size: u32,
@@ -53,6 +63,7 @@ impl Default for AppConfig {
             paused: false,
             visual_mode: VisualMode::Starlings,
             layer_mode: LayerSetting::Desktop,
+            stage_theme: StageTheme::DuskMarsh,
             starling_tint: StarlingTint::Dark,
             opacity: 0.92,
             flock_size: 6000,
@@ -94,6 +105,12 @@ impl AppConfig {
         save(self)
     }
 
+    pub fn save_with_fallback(&self, last_overlay_layer: LayerSetting) -> Result<(), String> {
+        let path = config_path()
+            .ok_or_else(|| "could not resolve user config directory".to_string())?;
+        save_to_with_fallback(&path, self, last_overlay_layer)
+    }
+
     pub fn load_from(path: &Path) -> Self {
         load_from(path)
     }
@@ -113,20 +130,37 @@ pub fn load_from(path: &Path) -> AppConfig {
         Err(_) => AppConfig::default(),
     };
     cfg.clamp();
+    if cfg.layer_mode == LayerSetting::Stage {
+        cfg.layer_mode = LayerSetting::Desktop;
+    }
     cfg
 }
 
-pub fn save_to(path: &Path, cfg: &AppConfig) -> Result<(), String> {
+pub fn save_to_with_fallback(
+    path: &Path,
+    cfg: &AppConfig,
+    last_overlay_layer: LayerSetting,
+) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create config directory {}: {e}", parent.display()))?;
     }
     let mut sanitized = cfg.clone();
     sanitized.clamp();
+    if sanitized.layer_mode == LayerSetting::Stage {
+        sanitized.layer_mode = match last_overlay_layer {
+            LayerSetting::Topmost => LayerSetting::Topmost,
+            LayerSetting::Desktop | LayerSetting::Stage => LayerSetting::Desktop,
+        };
+    }
     let json = serde_json::to_string_pretty(&sanitized)
         .map_err(|e| format!("failed to serialize config: {e}"))?;
     fs::write(path, json)
         .map_err(|e| format!("failed to write config file {}: {e}", path.display()))
+}
+
+pub fn save_to(path: &Path, cfg: &AppConfig) -> Result<(), String> {
+    save_to_with_fallback(path, cfg, LayerSetting::Desktop)
 }
 
 pub fn load() -> AppConfig {
@@ -246,6 +280,7 @@ mod tests {
             paused: true,
             visual_mode: VisualMode::Luminous,
             layer_mode: LayerSetting::Topmost,
+            stage_theme: StageTheme::DuskMarsh,
             starling_tint: StarlingTint::Light,
             opacity: 0.55,
             flock_size: 2400,
@@ -298,6 +333,7 @@ mod tests {
             paused: true,
             visual_mode: VisualMode::Luminous,
             layer_mode: LayerSetting::Topmost,
+            stage_theme: StageTheme::DuskMarsh,
             starling_tint: StarlingTint::Light,
             opacity: 0.75,
             flock_size: 300,
@@ -310,7 +346,8 @@ mod tests {
         };
         let val = serde_json::to_value(&full).unwrap();
         let obj = val.as_object().unwrap();
-        assert_eq!(obj.len(), 12);
+        assert_eq!(obj.len(), 13);
+        assert_eq!(obj.get("stageTheme").unwrap(), "dusk-marsh");
         assert_eq!(obj.get("paused").unwrap(), true);
         assert_eq!(obj.get("visualMode").unwrap(), "luminous");
         assert_eq!(obj.get("layerMode").unwrap(), "topmost");
@@ -320,5 +357,87 @@ mod tests {
         assert_eq!(obj.get("cursorInteract").unwrap(), false);
         assert_eq!(obj.get("showHud").unwrap(), true);
         assert_eq!(obj.get("silenceBehavior").unwrap(), "glide");
+    }
+
+    #[test]
+    fn stage_layer_and_theme_serde_round_trip() {
+        let cfg = AppConfig {
+            layer_mode: LayerSetting::Stage,
+            stage_theme: StageTheme::GoldenEstuary,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains("\"layerMode\":\"stage\""));
+        assert!(json.contains("\"stageTheme\":\"golden-estuary\""));
+
+        let decoded: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.layer_mode, LayerSetting::Stage);
+        assert_eq!(decoded.stage_theme, StageTheme::GoldenEstuary);
+
+        let lake: StageTheme = serde_json::from_str("\"twilight-lake\"").unwrap();
+        assert_eq!(lake, StageTheme::TwilightLake);
+        let marsh: StageTheme = serde_json::from_str("\"dusk-marsh\"").unwrap();
+        assert_eq!(marsh, StageTheme::DuskMarsh);
+    }
+
+    #[test]
+    fn legacy_v1_config_without_stage_theme_deserializes_cleanly() {
+        let legacy_json = r#"{
+            "paused": false,
+            "visualMode": "starlings",
+            "layerMode": "topmost",
+            "starlingTint": "dark",
+            "opacity": 0.9,
+            "flockSize": 5000,
+            "birdScale": 0.5,
+            "dynamicFlockSize": true,
+            "cursorInteract": true,
+            "showHud": false,
+            "sensitivity": 1.0,
+            "silenceBehavior": "fade"
+        }"#;
+        let decoded: AppConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(decoded.layer_mode, LayerSetting::Topmost);
+        assert_eq!(decoded.stage_theme, StageTheme::DuskMarsh);
+    }
+
+    #[test]
+    fn save_in_stage_persists_last_overlay_layer_and_load_sanitizes_stage() {
+        let dir = std::env::temp_dir().join(format!(
+            "murmuration_stage_persist_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("config.json");
+
+        let stage_cfg = AppConfig {
+            layer_mode: LayerSetting::Stage,
+            stage_theme: StageTheme::TwilightLake,
+            ..Default::default()
+        };
+        save_to_with_fallback(&path, &stage_cfg, LayerSetting::Topmost)
+            .expect("save_to_with_fallback should succeed");
+
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"layerMode\": \"topmost\""));
+        assert!(raw.contains("\"stageTheme\": \"twilight-lake\""));
+
+        let reloaded = load_from(&path);
+        assert_eq!(reloaded.layer_mode, LayerSetting::Topmost);
+        assert_eq!(reloaded.stage_theme, StageTheme::TwilightLake);
+
+        // Even if config.json is manually edited to "stage", load_from resets to Desktop
+        fs::write(&path, r#"{"layerMode": "stage", "stageTheme": "golden-estuary"}"#).unwrap();
+        let sanitized = load_from(&path);
+        assert_eq!(sanitized.layer_mode, LayerSetting::Desktop);
+        assert_eq!(sanitized.stage_theme, StageTheme::GoldenEstuary);
+
+        // Defensive fallback: if last_overlay_layer is somehow Stage, serialize Desktop
+        save_to_with_fallback(&path, &stage_cfg, LayerSetting::Stage)
+            .expect("defensive Stage fallback should succeed");
+        let fallback_raw = fs::read_to_string(&path).unwrap();
+        assert!(fallback_raw.contains("\"layerMode\": \"desktop\""));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

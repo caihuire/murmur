@@ -1,12 +1,17 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "overlay",
-  "description": "Overlay window: reads config and receives audio/config events; cannot change settings",
+  "description": "Overlay/Stage window: reads config, receives events, and invokes narrow Stage controls only",
   "windows": ["overlay"],
   "permissions": [
     "core:default",
     "core:event:default",
     "core:window:default",
-    "allow-get-config"
+    "allow-get-config",
+    "allow-set-stage-theme",
+    "allow-toggle-pause",
+    "allow-toggle-visual-mode",
+    "allow-open-settings",
+    "allow-exit-stage"
   ]
 }

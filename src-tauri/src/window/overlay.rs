@@ -6,6 +6,7 @@ use tauri::WebviewWindow;
 pub enum LayerMode {
     Desktop = 0,
     Topmost = 1,
+    Stage = 2,
 }
 
 static CURRENT_LAYER_MODE: AtomicU8 = AtomicU8::new(LayerMode::Desktop as u8);
@@ -30,7 +31,7 @@ mod win {
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
         GetWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, SetWindowLongPtrW,
-        SetWindowPos, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GW_HWNDPREV, HWND_BOTTOM,
+        SetForegroundWindow, SetWindowPos, ShowWindow, SW_HIDE, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GW_HWNDPREV, HWND_BOTTOM,
         HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_DISPLAYCHANGE,
         WM_WINDOWPOSCHANGING, WS_CAPTION, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_LAYERED,
@@ -151,10 +152,10 @@ mod win {
     }
 
     fn current_layer_mode() -> LayerMode {
-        if CURRENT_LAYER_MODE.load(Ordering::Relaxed) == LayerMode::Topmost as u8 {
-            LayerMode::Topmost
-        } else {
-            LayerMode::Desktop
+        match CURRENT_LAYER_MODE.load(Ordering::Relaxed) {
+            1 => LayerMode::Topmost,
+            2 => LayerMode::Stage,
+            _ => LayerMode::Desktop,
         }
     }
 
@@ -186,6 +187,10 @@ mod win {
         }
         let insert_after = match mode {
             LayerMode::Topmost => HWND_TOPMOST,
+            LayerMode::Stage => {
+                flags |= SWP_NOZORDER;
+                HWND::default()
+            }
             LayerMode::Desktop => {
                 if let Some(host) = find_desktop_host() {
                     unsafe { set_desktop_owner(hwnd, Some(host)) };
@@ -241,7 +246,7 @@ mod win {
 
             match mode {
                 LayerMode::Desktop => set_desktop_owner(hwnd, find_desktop_host()),
-                LayerMode::Topmost => set_desktop_owner(hwnd, None),
+                LayerMode::Topmost | LayerMode::Stage => set_desktop_owner(hwnd, None),
             }
 
             // Keep overlay visible during Windows DWM Aero Peek / taskbar thumbnail live previews
@@ -260,11 +265,111 @@ mod win {
         resize_to_primary_monitor(hwnd, mode, true)
     }
 
-    pub fn update_layer_mode(hwnd: HWND, mode: LayerMode) -> Result<(), String> {
+    unsafe fn set_excluded_from_peek(hwnd: HWND, excluded: bool) {
+        let val = BOOL(if excluded { 1 } else { 0 });
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_EXCLUDED_FROM_PEEK,
+            &val as *const BOOL as *const std::ffi::c_void,
+            std::mem::size_of::<BOOL>() as u32,
+        );
+    }
+
+    pub fn update_layer_mode(
+        window: &tauri::WebviewWindow,
+        hwnd: HWND,
+        mode: LayerMode,
+    ) -> Result<(), String> {
         let prev_mode = current_layer_mode();
         CURRENT_LAYER_MODE.store(mode as u8, Ordering::Relaxed);
+        let result = update_layer_mode_inner(window, hwnd, prev_mode, mode);
+        if result.is_err() {
+            CURRENT_LAYER_MODE.store(prev_mode as u8, Ordering::Relaxed);
+        }
+        result
+    }
+
+    fn update_layer_mode_inner(
+        window: &tauri::WebviewWindow,
+        hwnd: HWND,
+        prev_mode: LayerMode,
+        mode: LayerMode,
+    ) -> Result<(), String> {
         unsafe {
             match mode {
+                LayerMode::Stage => {
+                    window
+                        .set_ignore_cursor_events(false)
+                        .map_err(|e| format!("set_ignore_cursor_events(false) failed: {e}"))?;
+
+                    // Hide briefly before flipping WS_EX_TOOLWINDOW -> WS_EX_APPWINDOW
+                    // so Windows Explorer reliably adds the taskbar button.
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+
+                    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                    let desired_ex = (ex
+                        & !((WS_EX_TRANSPARENT.0 as isize)
+                            | (WS_EX_NOACTIVATE.0 as isize)
+                            | (WS_EX_TOOLWINDOW.0 as isize)))
+                        | (WS_EX_LAYERED.0 as isize)
+                        | (WS_EX_APPWINDOW.0 as isize);
+                    set_window_long_checked(hwnd, GWL_EXSTYLE.0, desired_ex)?;
+
+                    set_desktop_owner(hwnd, None);
+                    set_excluded_from_peek(hwnd, false);
+
+                    if prev_mode == LayerMode::Topmost {
+                        SetWindowPos(
+                            hwnd,
+                            HWND_NOTOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        )
+                        .map_err(|e| format!("SetWindowPos clear topmost failed: {e}"))?;
+                    }
+
+                    let rc = primary_monitor_rect();
+                    SetWindowPos(
+                        hwnd,
+                        HWND_TOP,
+                        rc.left,
+                        rc.top,
+                        rc.right - rc.left,
+                        rc.bottom - rc.top,
+                        SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                    )
+                    .map_err(|e| format!("SetWindowPos enter stage failed: {e}"))?;
+
+                    let _ = SetForegroundWindow(hwnd);
+                    let _ = window.set_focus();
+                    Ok(())
+                }
+                LayerMode::Topmost | LayerMode::Desktop if prev_mode == LayerMode::Stage => {
+                    // Leaving Stage: hide briefly so Explorer removes the taskbar button cleanly.
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+
+                    window
+                        .set_ignore_cursor_events(true)
+                        .map_err(|e| format!("set_ignore_cursor_events(true) failed: {e}"))?;
+
+                    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                    let desired_ex = (ex & !(WS_EX_APPWINDOW.0 as isize))
+                        | (WS_EX_LAYERED.0 as isize)
+                        | (WS_EX_TRANSPARENT.0 as isize)
+                        | (WS_EX_TOOLWINDOW.0 as isize)
+                        | (WS_EX_NOACTIVATE.0 as isize);
+                    set_window_long_checked(hwnd, GWL_EXSTYLE.0, desired_ex)?;
+
+                    set_excluded_from_peek(hwnd, true);
+
+                    if mode == LayerMode::Topmost {
+                        set_desktop_owner(hwnd, None);
+                    }
+                    resize_to_primary_monitor(hwnd, mode, true)
+                }
                 LayerMode::Topmost => {
                     set_desktop_owner(hwnd, None);
                     SetWindowPos(
@@ -393,7 +498,11 @@ pub fn set_layer_mode(window: &WebviewWindow, mode: LayerMode) -> Result<(), Str
     #[cfg(windows)]
     {
         let hwnd = window.hwnd().map_err(|e| format!("hwnd error: {e}"))?;
-        win::update_layer_mode(windows::Win32::Foundation::HWND(hwnd.0), mode)?;
+        win::update_layer_mode(window, windows::Win32::Foundation::HWND(hwnd.0), mode)?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, mode);
     }
     Ok(())
 }

@@ -68,6 +68,7 @@ pub fn layer_mode_label(layer: LayerSetting) -> &'static str {
     match layer {
         LayerSetting::Desktop => "Layer: Desktop-level",
         LayerSetting::Topmost => "Layer: Always on Top",
+        LayerSetting::Stage => "Layer: Stage (Full-Screen)",
     }
 }
 
@@ -185,7 +186,14 @@ fn position_settings_window(settings: &WebviewWindow, tray_rect: Option<&Rect>) 
     let _ = settings.set_position(Position::Physical(PhysicalPosition::new(x, y)));
 }
 
-fn show_settings_popover(app: &AppHandle, tray_rect: Option<&Rect>) {
+pub(crate) fn show_settings_popover(app: &AppHandle, tray_rect: Option<&Rect>) {
+    if tray_rect.is_none() {
+        if let Some(blur_state) = app.try_state::<PopoverBlurState>() {
+            if let Ok(mut guard) = blur_state.last_hidden_from_blur.lock() {
+                *guard = None;
+            }
+        }
+    }
     if let Some(settings) = app.get_webview_window("settings") {
         position_settings_window(&settings, tray_rect);
         let _ = settings.show();
@@ -321,10 +329,12 @@ pub fn setup_tray(app: &AppHandle, initial_config: &AppConfig) -> tauri::Result<
                 });
             }
             MENU_ID_TOGGLE_LAYER => {
+                let fallback_layer = crate::get_last_overlay_layer(app);
                 toggle_config_field(app, |cfg| {
                     cfg.layer_mode = match cfg.layer_mode {
                         LayerSetting::Desktop => LayerSetting::Topmost,
                         LayerSetting::Topmost => LayerSetting::Desktop,
+                        LayerSetting::Stage => fallback_layer,
                     };
                 });
             }
