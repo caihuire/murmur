@@ -4,6 +4,7 @@ import { type AppConfig, type AudioFrame, type CursorState, DEFAULT_CONFIG, clam
 import { FlockSimulation } from './sim/flock.ts';
 import { MAX_BIRDS, MurmurationRenderer } from './render/renderer.ts';
 import { OverlayHud } from './hud.ts';
+import { StageControls } from './stageControls.ts';
 
 export interface MurmurationTelemetry {
   lastBeatLatencyMs: number;
@@ -50,6 +51,17 @@ if (!canvas) {
 const renderer = new MurmurationRenderer(canvas);
 const sim = new FlockSimulation(MAX_BIRDS);
 const hud = new OverlayHud();
+const stageControls = new StageControls({
+  onLocalConfigPatch: (patch) => {
+    applyConfig({ ...config, ...patch });
+  },
+  onLocalToggleStage: () => {
+    applyConfig({
+      ...config,
+      layerMode: config.layerMode === 'stage' ? 'desktop' : 'stage',
+    });
+  },
+});
 
 let config: AppConfig = { ...DEFAULT_CONFIG };
 let isOccluded = false;
@@ -75,11 +87,21 @@ let lastTelemetryLogTime = 0;
 let fpsFrameCount = 0;
 let fpsWindowStart = performance.now();
 
+function isStageMode(): boolean {
+  return config.layerMode === 'stage';
+}
+
 function canRun(): boolean {
-  if (config.paused || isOccluded) {
+  if (config.paused || (!isStageMode() && isOccluded)) {
     return false;
   }
-  if (config.silenceBehavior === 'fade' && currentAudio.isSilent && sim.visibilityAlpha <= 0.001) {
+  // In Stage mode, keep the RAF loop alive during silence fade so sky & water stay animated
+  if (
+    !isStageMode() &&
+    config.silenceBehavior === 'fade' &&
+    currentAudio.isSilent &&
+    sim.visibilityAlpha <= 0.001
+  ) {
     return false;
   }
   return true;
@@ -93,7 +115,11 @@ function haltRendering(): void {
   telemetry.isHalted = true;
   telemetry.fps = 0;
   hud.setVisible(false);
-  renderer.clear();
+  if (isStageMode()) {
+    renderer.renderStaticStage(sim, currentAudio);
+  } else {
+    renderer.clear();
+  }
 }
 
 function ensureLoopRunning(): void {
@@ -131,6 +157,7 @@ function applyConfig(next: AppConfig): void {
     sim.setCursor(0, 0, false);
   }
   renderer.updateConfig(config);
+  stageControls.updateConfig(config);
   if (canRun()) {
     hud.setVisible(config.showHud);
     ensureLoopRunning();
@@ -142,7 +169,7 @@ function applyConfig(next: AppConfig): void {
 function tick(now: number): void {
   rafId = null;
 
-  if (config.paused || isOccluded) {
+  if (config.paused || (!isStageMode() && isOccluded)) {
     haltRendering();
     return;
   }
@@ -176,14 +203,26 @@ function tick(now: number): void {
     currentAudio.isSilent = true;
   }
 
-  sim.step(dt, currentAudio, config.sensitivity, config.silenceBehavior, config.dynamicFlockSize);
+  sim.step(
+    dt,
+    currentAudio,
+    config.sensitivity,
+    config.silenceBehavior,
+    config.dynamicFlockSize,
+    isStageMode(),
+  );
 
-  if (config.silenceBehavior === 'fade' && currentAudio.isSilent && sim.visibilityAlpha <= 0.001) {
+  if (
+    !isStageMode() &&
+    config.silenceBehavior === 'fade' &&
+    currentAudio.isSilent &&
+    sim.visibilityAlpha <= 0.001
+  ) {
     haltRendering();
     return;
   }
 
-  renderer.render(sim, currentAudio);
+  renderer.render(sim, currentAudio, dt);
   hud.setVisible(config.showHud);
   hud.update(now, currentAudio, sim.diagnostics, sim.visibilityAlpha);
 
@@ -224,11 +263,18 @@ function tick(now: number): void {
 
 window.addEventListener('resize', () => {
   renderer.resize(window.innerWidth, window.innerHeight);
+  if (isStageMode() && telemetry.isHalted) {
+    renderer.renderStaticStage(sim, currentAudio);
+  }
 });
 
 // Fallback pointer listener for non-Tauri browser preview
 window.addEventListener('pointermove', (e) => {
   if (!config.cursorInteract) return;
+  if (stageControls.isPointerOverBar()) {
+    sim.setCursor(0, 0, false);
+    return;
+  }
   const w = Math.max(1, window.innerWidth);
   const h = Math.max(1, window.innerHeight);
   const nx = (e.clientX / w) * 2 - 1;
@@ -242,6 +288,7 @@ window.addEventListener('pointerleave', () => {
 
 window.addEventListener('beforeunload', () => {
   haltRendering();
+  stageControls.dispose();
   renderer.dispose();
 });
 
@@ -250,7 +297,12 @@ async function init(): Promise<void> {
     const initial = await invoke<AppConfig>('get_config');
     applyConfig(initial);
   } catch {
-    applyConfig(DEFAULT_CONFIG);
+    const stagePreview = new URLSearchParams(window.location.search).get('stage') === '1';
+    applyConfig(
+      stagePreview
+        ? { ...DEFAULT_CONFIG, layerMode: 'stage', silenceBehavior: 'glide' }
+        : DEFAULT_CONFIG,
+    );
   }
 
   try {
@@ -272,11 +324,7 @@ async function init(): Promise<void> {
 
     await listen<boolean>('occlusion-changed', (event) => {
       isOccluded = Boolean(event.payload);
-      if (isOccluded) {
-        haltRendering();
-      } else {
-        ensureLoopRunning();
-      }
+      ensureLoopRunning();
     });
 
     await listen<CursorState>('cursor-move', (event) => {
