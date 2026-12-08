@@ -6,6 +6,7 @@ import {
   createStarlingGeometry,
 } from './starlingGeometry.ts';
 import { createMurmurationMaterial, type MurmurationUniforms } from './shaders.ts';
+import { StageEnvironment } from './stage/stageEnvironment.ts';
 
 export const MAX_BIRDS = 12000;
 
@@ -119,6 +120,7 @@ export class MurmurationRenderer {
   private readonly material: THREE.ShaderMaterial;
   private readonly uniforms: MurmurationUniforms;
   private readonly mesh: THREE.InstancedMesh;
+  private readonly stageEnv: StageEnvironment;
 
   private readonly flapArray: Float32Array;
   private readonly glideArray: Float32Array;
@@ -194,6 +196,7 @@ export class MurmurationRenderer {
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.scene.add(this.mesh);
 
+    this.stageEnv = new StageEnvironment();
     this.updateConfig(this.config);
   }
 
@@ -220,17 +223,30 @@ export class MurmurationRenderer {
     this.uniforms.uTint.value = cfg.starlingTint === 'light' ? 1.0 : 0.0;
     this.uniforms.uOpacity.value = Math.min(1.0, Math.max(0.2, cfg.opacity));
     this.material.depthWrite = !isLuminous;
+
+    const isStage = cfg.layerMode === 'stage';
+    this.stageEnv.setTheme(cfg.stageTheme);
+    if (isStage) {
+      this.stageEnv.activate(window.innerWidth, window.innerHeight);
+      this.renderer.setClearColor(0x000000, 1);
+    } else {
+      if (this.stageEnv.isActive()) {
+        this.stageEnv.deactivate();
+      }
+      this.uniforms.uClipWaterY.value = -9999.0;
+      this.uniforms.uStageTintStrength.value = 0.0;
+      this.renderer.setClearColor(0x000000, 0);
+    }
   }
 
-  public render(sim: FlockSimulation, audio: AudioFrame): void {
+  private syncFlockBuffers(sim: FlockSimulation, audio: AudioFrame): number {
     const activeCount = Math.min(MAX_BIRDS, sim.count, Math.round(this.config.flockSize));
     if (activeCount <= 0) {
-      this.clear();
-      return;
+      this.mesh.count = 0;
+      return 0;
     }
     this.mesh.count = activeCount;
 
-    // Sync static per-bird attributes once per simulation instance
     if (this.syncedSim !== sim) {
       const nStatic = Math.min(MAX_BIRDS, sim.maxBirds);
       const srcBand = sim.bandIndex;
@@ -290,7 +306,6 @@ export class MurmurationRenderer {
       this.birdAlphaAttr.needsUpdate = true;
     }
 
-    this.elapsedSec += 1 / 60;
     this.uniforms.uVisibility.value = Math.min(1.0, Math.max(0.0, sim.visibilityAlpha));
     this.uniforms.uBass.value = audio.isSilent ? 0.0 : audio.bass;
     this.uniforms.uMid.value = audio.isSilent ? 0.0 : audio.mid;
@@ -298,9 +313,53 @@ export class MurmurationRenderer {
     this.uniforms.uBeat.value = audio.isSilent ? 0.0 : audio.beat;
     this.uniforms.uArousal.value = audio.isSilent ? 0.0 : (audio.arousal ?? audio.energy);
     this.uniforms.uValence.value = audio.isSilent ? 0.5 : (audio.valence ?? 0.5);
+    return activeCount;
+  }
+
+  public render(sim: FlockSimulation, audio: AudioFrame, dt = 1 / 60): void {
+    const activeCount = this.syncFlockBuffers(sim, audio);
+    this.elapsedSec += dt;
     this.uniforms.uTime.value = this.elapsedSec;
 
+    if (this.config.layerMode === 'stage') {
+      this.stageEnv.renderStage(
+        this.renderer,
+        this.camera,
+        this.scene,
+        this.mesh,
+        this.uniforms,
+        sim,
+        audio,
+        dt,
+        this.elapsedSec,
+        true,
+      );
+      return;
+    }
+
+    if (activeCount <= 0) {
+      this.clear();
+      return;
+    }
     this.renderer.render(this.scene, this.camera);
+  }
+
+  public renderStaticStage(sim: FlockSimulation, audio: AudioFrame): void {
+    if (this.config.layerMode !== 'stage') return;
+    this.syncFlockBuffers(sim, audio);
+    this.uniforms.uTime.value = this.elapsedSec;
+    this.stageEnv.renderStage(
+      this.renderer,
+      this.camera,
+      this.scene,
+      this.mesh,
+      this.uniforms,
+      sim,
+      audio,
+      0,
+      this.elapsedSec,
+      false,
+    );
   }
 
   public clear(): void {
@@ -313,6 +372,7 @@ export class MurmurationRenderer {
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(1);
     this.renderer.setSize(w, h, false);
+    this.stageEnv.resize(w, h);
   }
 
   public dispose(): void {
@@ -320,6 +380,7 @@ export class MurmurationRenderer {
     this.compactGeometry.dispose();
     this.material.dispose();
     this.mesh.dispose();
+    this.stageEnv.dispose();
     this.renderer.dispose();
   }
 }
