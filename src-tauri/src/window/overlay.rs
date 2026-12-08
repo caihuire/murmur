@@ -232,17 +232,7 @@ mod win {
                 | (WS_EX_NOACTIVATE.0 as isize);
             set_window_long_checked(hwnd, GWL_EXSTYLE.0, desired_ex)?;
 
-            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-            let desired_style = (style
-                & !((WS_CAPTION.0 as isize)
-                    | (WS_THICKFRAME.0 as isize)
-                    | (WS_MINIMIZEBOX.0 as isize)
-                    | (WS_MAXIMIZEBOX.0 as isize)
-                    | (WS_SYSMENU.0 as isize)))
-                | (WS_POPUP.0 as isize)
-                | (WS_VISIBLE.0 as isize)
-                | (WS_CLIPSIBLINGS.0 as isize);
-            set_window_long_checked(hwnd, GWL_STYLE.0, desired_style)?;
+            strip_to_popup_style(hwnd, true)?;
 
             match mode {
                 LayerMode::Desktop => set_desktop_owner(hwnd, find_desktop_host()),
@@ -265,6 +255,24 @@ mod win {
         resize_to_primary_monitor(hwnd, mode, true)
     }
 
+    /// Strips caption/frame bits back to a borderless WS_POPUP. tao's `apply_diff`
+    /// (run by `set_ignore_cursor_events`) rewrites GWL_STYLE with WS_CAPTION etc.
+    unsafe fn strip_to_popup_style(hwnd: HWND, visible: bool) -> Result<(), String> {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let mut desired_style = (style
+            & !((WS_CAPTION.0 as isize)
+                | (WS_THICKFRAME.0 as isize)
+                | (WS_MINIMIZEBOX.0 as isize)
+                | (WS_MAXIMIZEBOX.0 as isize)
+                | (WS_SYSMENU.0 as isize)))
+            | (WS_POPUP.0 as isize)
+            | (WS_CLIPSIBLINGS.0 as isize);
+        if visible {
+            desired_style |= WS_VISIBLE.0 as isize;
+        }
+        set_window_long_checked(hwnd, GWL_STYLE.0, desired_style)
+    }
+
     unsafe fn set_excluded_from_peek(hwnd: HWND, excluded: bool) {
         let val = BOOL(if excluded { 1 } else { 0 });
         let _ = DwmSetWindowAttribute(
@@ -283,8 +291,14 @@ mod win {
         let prev_mode = current_layer_mode();
         CURRENT_LAYER_MODE.store(mode as u8, Ordering::Relaxed);
         let result = update_layer_mode_inner(window, hwnd, prev_mode, mode);
-        if result.is_err() {
+        if let Err(e) = &result {
+            // Roll the window back so it never stays half-converted (e.g. an invisible,
+            // non-click-through full-screen window while config still says Desktop).
+            eprintln!("[murmur] layer transition {prev_mode:?} -> {mode:?} failed: {e}; rolling back");
             CURRENT_LAYER_MODE.store(prev_mode as u8, Ordering::Relaxed);
+            if let Err(rb) = update_layer_mode_inner(window, hwnd, mode, prev_mode) {
+                eprintln!("[murmur] layer rollback to {prev_mode:?} failed: {rb}");
+            }
         }
         result
     }
@@ -298,6 +312,8 @@ mod win {
         unsafe {
             match mode {
                 LayerMode::Stage => {
+                    // tao rewrites GWL_STYLE/GWL_EXSTYLE from its own flags and calls
+                    // ShowWindow, so run it first and do every manual style change after it.
                     window
                         .set_ignore_cursor_events(false)
                         .map_err(|e| format!("set_ignore_cursor_events(false) failed: {e}"))?;
@@ -305,6 +321,7 @@ mod win {
                     // Hide briefly before flipping WS_EX_TOOLWINDOW -> WS_EX_APPWINDOW
                     // so Windows Explorer reliably adds the taskbar button.
                     let _ = ShowWindow(hwnd, SW_HIDE);
+                    strip_to_popup_style(hwnd, false)?;
 
                     let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                     let desired_ex = (ex
@@ -346,26 +363,31 @@ mod win {
                     // The overlay is created with `skipTaskbar: true`, which makes tao call
                     // ITaskbarList::DeleteTab. That shell-level removal persists regardless of
                     // WS_EX_APPWINDOW, hiding Stage from the taskbar and Alt-Tab until AddTab.
-                    window
-                        .set_skip_taskbar(false)
-                        .map_err(|e| format!("set_skip_taskbar(false) failed: {e}"))?;
+                    // Best-effort: a taskbar-tab failure (e.g. Explorer restarting) is cosmetic.
+                    if let Err(e) = window.set_skip_taskbar(false) {
+                        eprintln!("[murmur] set_skip_taskbar(false) failed: {e}");
+                    }
 
                     let _ = SetForegroundWindow(hwnd);
                     let _ = window.set_focus();
                     Ok(())
                 }
                 LayerMode::Topmost | LayerMode::Desktop if prev_mode == LayerMode::Stage => {
-                    // Leaving Stage: hide briefly so Explorer removes the taskbar button cleanly.
-                    let _ = ShowWindow(hwnd, SW_HIDE);
-
                     // Re-apply the overlay's skip-taskbar mark (ITaskbarList::DeleteTab).
-                    window
-                        .set_skip_taskbar(true)
-                        .map_err(|e| format!("set_skip_taskbar(true) failed: {e}"))?;
+                    // Best-effort: a taskbar-tab failure is cosmetic.
+                    if let Err(e) = window.set_skip_taskbar(true) {
+                        eprintln!("[murmur] set_skip_taskbar(true) failed: {e}");
+                    }
 
+                    // tao's style rewrite + ShowWindow run while still visible (a no-op show),
+                    // before the hide, so they cannot undo the hide or the ex-style below.
                     window
                         .set_ignore_cursor_events(true)
                         .map_err(|e| format!("set_ignore_cursor_events(true) failed: {e}"))?;
+
+                    // Leaving Stage: hide briefly so Explorer removes the taskbar button cleanly.
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    strip_to_popup_style(hwnd, false)?;
 
                     let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                     let desired_ex = (ex & !(WS_EX_APPWINDOW.0 as isize))
