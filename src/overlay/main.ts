@@ -5,6 +5,7 @@ import { FlockSimulation } from './sim/flock.ts';
 import { MAX_BIRDS, MurmurationRenderer } from './render/renderer.ts';
 import { OverlayHud } from './hud.ts';
 import { StageControls } from './stageControls.ts';
+import { StaticFrameGate } from './staticFrameGate.ts';
 
 export interface MurmurationTelemetry {
   lastBeatLatencyMs: number;
@@ -51,6 +52,7 @@ if (!canvas) {
 const renderer = new MurmurationRenderer(canvas);
 const sim = new FlockSimulation(MAX_BIRDS);
 const hud = new OverlayHud();
+const staticFrameGate = new StaticFrameGate();
 const stageControls = new StageControls({
   onLocalConfigPatch: (patch) => {
     applyConfig({ ...config, ...patch });
@@ -108,6 +110,7 @@ function canRun(): boolean {
 }
 
 function haltRendering(): void {
+  const wasRunning = rafId !== null || !telemetry.isHalted;
   if (rafId !== null) {
     cancelAnimationFrame(rafId);
     rafId = null;
@@ -116,7 +119,11 @@ function haltRendering(): void {
   telemetry.fps = 0;
   hud.setVisible(false);
   if (isStageMode()) {
-    renderer.renderStaticStage(sim, currentAudio);
+    // Draw the scenic frame once per change, not on every audio frame while paused.
+    if (wasRunning) staticFrameGate.markDirty();
+    if (staticFrameGate.consume()) {
+      renderer.renderStaticStage(sim, currentAudio);
+    }
   } else {
     renderer.clear();
   }
@@ -158,6 +165,7 @@ function applyConfig(next: AppConfig): void {
   }
   renderer.updateConfig(config);
   stageControls.updateConfig(config);
+  staticFrameGate.markDirty();
   if (canRun()) {
     hud.setVisible(config.showHud);
     ensureLoopRunning();
@@ -263,7 +271,8 @@ function tick(now: number): void {
 
 window.addEventListener('resize', () => {
   renderer.resize(window.innerWidth, window.innerHeight);
-  if (isStageMode() && telemetry.isHalted) {
+  staticFrameGate.markDirty();
+  if (isStageMode() && telemetry.isHalted && staticFrameGate.consume()) {
     renderer.renderStaticStage(sim, currentAudio);
   }
 });
