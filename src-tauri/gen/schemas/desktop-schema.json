@@ -123,6 +123,12 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the exit_stage command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-exit-stage",
+          "markdownDescription": "Enables the exit_stage command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_audio_status command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-audio-status",
@@ -135,10 +141,40 @@
           "markdownDescription": "Enables the get_config command without any pre-configured scope."
         },
         {
+          "description": "Enables the open_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-settings",
+          "markdownDescription": "Enables the open_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_stage_theme command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-stage-theme",
+          "markdownDescription": "Enables the set_stage_theme command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the toggle_pause command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-toggle-pause",
+          "markdownDescription": "Enables the toggle_pause command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the toggle_visual_mode command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-toggle-visual-mode",
+          "markdownDescription": "Enables the toggle_visual_mode command without any pre-configured scope."
+        },
+        {
           "description": "Enables the update_config command without any pre-configured scope.",
           "type": "string",
           "const": "allow-update-config",
           "markdownDescription": "Enables the update_config command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the exit_stage command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-exit-stage",
+          "markdownDescription": "Denies the exit_stage command without any pre-configured scope."
         },
         {
           "description": "Denies the get_audio_status command without any pre-configured scope.",
@@ -151,6 +187,30 @@
           "type": "string",
           "const": "deny-get-config",
           "markdownDescription": "Denies the get_config command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-settings",
+          "markdownDescription": "Denies the open_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_stage_theme command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-stage-theme",
+          "markdownDescription": "Denies the set_stage_theme command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the toggle_pause command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-toggle-pause",
+          "markdownDescription": "Denies the toggle_pause command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the toggle_visual_mode command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-toggle-visual-mode",
+          "markdownDescription": "Denies the toggle_visual_mode command without any pre-configured scope."
         },
         {
           "description": "Denies the update_config command without any pre-configured scope.",

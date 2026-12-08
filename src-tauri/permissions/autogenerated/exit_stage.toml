@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-exit-stage"
+description = "Enables the exit_stage command without any pre-configured scope."
+commands.allow = ["exit_stage"]
+
+[[permission]]
+identifier = "deny-exit-stage"
+description = "Denies the exit_stage command without any pre-configured scope."
+commands.deny = ["exit_stage"]
