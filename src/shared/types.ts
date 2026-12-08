@@ -26,7 +26,7 @@ export interface CursorState {
 }
 
 export type LayerModeSetting = 'desktop' | 'topmost' | 'stage';
-export type StageTheme = 'dusk-marsh' | 'twilight-lake' | 'golden-estuary';
+export type StageTheme = 'dusk-marsh' | 'twilight-lake' | 'golden-estuary' | 'random';
 
 export const MAX_FLOCK_SIZE = 12000;
 
@@ -70,7 +70,7 @@ function clampLayerMode(value: unknown): LayerModeSetting {
 }
 
 function clampStageTheme(value: unknown): StageTheme {
-  if (value === 'twilight-lake' || value === 'golden-estuary') {
+  if (value === 'twilight-lake' || value === 'golden-estuary' || value === 'random') {
     return value;
   }
   return 'dusk-marsh';

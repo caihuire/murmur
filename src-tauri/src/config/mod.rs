@@ -23,6 +23,8 @@ pub enum StageTheme {
     DuskMarsh,
     TwilightLake,
     GoldenEstuary,
+    /// Seeded palette generated per Stage session on the frontend; only the choice is persisted.
+    Random,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,6 +380,9 @@ mod tests {
         assert_eq!(lake, StageTheme::TwilightLake);
         let marsh: StageTheme = serde_json::from_str("\"dusk-marsh\"").unwrap();
         assert_eq!(marsh, StageTheme::DuskMarsh);
+        let random: StageTheme = serde_json::from_str("\"random\"").unwrap();
+        assert_eq!(random, StageTheme::Random);
+        assert_eq!(serde_json::to_string(&StageTheme::Random).unwrap(), "\"random\"");
     }
 
     #[test]

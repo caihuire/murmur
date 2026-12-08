@@ -57,6 +57,13 @@ const stageControls = new StageControls({
   onLocalConfigPatch: (patch) => {
     applyConfig({ ...config, ...patch });
   },
+  onRerollRandomTheme: () => {
+    if (!renderer.rerollRandomTheme()) return;
+    staticFrameGate.markDirty();
+    if (isStageMode() && telemetry.isHalted && staticFrameGate.consume()) {
+      renderer.renderStaticStage(sim, currentAudio);
+    }
+  },
   onLocalToggleStage: () => {
     applyConfig({
       ...config,

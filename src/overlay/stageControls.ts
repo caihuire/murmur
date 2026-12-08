@@ -50,14 +50,25 @@ export function resolveStageKeyAction(
       return { type: 'set-theme', theme: 'twilight-lake' };
     case '3':
       return { type: 'set-theme', theme: 'golden-estuary' };
+    case '4':
+      return { type: 'set-theme', theme: 'random' };
     default:
       return null;
   }
 }
 
+/** Choosing Random while Random is already active re-rolls the palette instead. */
+export function isRandomThemeReroll(
+  requested: StageTheme,
+  current: StageTheme | undefined,
+): boolean {
+  return requested === 'random' && current === 'random';
+}
+
 export interface StageControlsCallbacks {
   onLocalConfigPatch: (patch: Partial<AppConfig>) => void;
   onLocalToggleStage: () => void;
+  onRerollRandomTheme: () => void;
 }
 
 export class StageControls {
@@ -212,6 +223,10 @@ export class StageControls {
   }
 
   private async dispatchSetTheme(theme: StageTheme): Promise<void> {
+    if (isRandomThemeReroll(theme, this.currentConfig?.stageTheme)) {
+      this.callbacks.onRerollRandomTheme();
+      return;
+    }
     if (!this.isTauriRuntime()) {
       this.callbacks.onLocalConfigPatch({ stageTheme: theme });
       return;

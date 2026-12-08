@@ -7,6 +7,7 @@ import {
 } from './starlingGeometry.ts';
 import { createMurmurationMaterial, type MurmurationUniforms } from './shaders.ts';
 import { StageEnvironment } from './stage/stageEnvironment.ts';
+import { StageThemeSelector } from './stage/stageThemes.ts';
 
 export const MAX_BIRDS = 12000;
 
@@ -121,6 +122,7 @@ export class MurmurationRenderer {
   private readonly uniforms: MurmurationUniforms;
   private readonly mesh: THREE.InstancedMesh;
   private readonly stageEnv: StageEnvironment;
+  private readonly themeSelector = new StageThemeSelector();
 
   private readonly flapArray: Float32Array;
   private readonly glideArray: Float32Array;
@@ -225,7 +227,7 @@ export class MurmurationRenderer {
     this.material.depthWrite = !isLuminous;
 
     const isStage = cfg.layerMode === 'stage';
-    this.stageEnv.setTheme(cfg.stageTheme);
+    this.stageEnv.setPalette(this.themeSelector.update(cfg.stageTheme, isStage));
     if (isStage) {
       this.stageEnv.activate(window.innerWidth, window.innerHeight);
       this.renderer.setClearColor(0x000000, 1);
@@ -360,6 +362,14 @@ export class MurmurationRenderer {
       this.elapsedSec,
       false,
     );
+  }
+
+  /** Rolls a new Random Stage palette; returns false when Random is not selected. */
+  public rerollRandomTheme(): boolean {
+    const palette = this.themeSelector.reroll();
+    if (!palette) return false;
+    this.stageEnv.setPalette(palette);
+    return true;
   }
 
   public clear(): void {

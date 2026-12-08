@@ -309,6 +309,16 @@
         padding: 0 4px;
       }
 
+      .segmented.cols-4 {
+        grid-template-columns: 1fr 1fr 1fr 1fr;
+      }
+
+      .segmented.cols-4 .seg-btn {
+        font-size: 10px;
+        padding: 0 2px;
+        white-space: nowrap;
+      }
+
       .stack-row.is-disabled {
         opacity: 0.42;
       }
@@ -549,15 +559,18 @@
 
         <div id="stage-theme-row" class="stack-row is-disabled">
           <span class="control-label">Stage Theme</span>
-          <div class="segmented cols-3" role="group" aria-label="Stage Theme">
-            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="dusk-marsh" aria-pressed="true" disabled>
-              Dusk Marsh
+          <div class="segmented cols-4" role="group" aria-label="Stage Theme">
+            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="dusk-marsh" aria-pressed="true" disabled title="Dusk Marsh">
+              Dusk
             </button>
-            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="twilight-lake" aria-pressed="false" disabled>
-              Twilight Lake
+            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="twilight-lake" aria-pressed="false" disabled title="Twilight Lake">
+              Twilight
             </button>
-            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="golden-estuary" aria-pressed="false" disabled>
-              Golden Estuary
+            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="golden-estuary" aria-pressed="false" disabled title="Golden Estuary">
+              Golden
+            </button>
+            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="random" aria-pressed="false" disabled title="Random (re-roll with the Stage bar or key 4)">
+              Random
             </button>
           </div>
         </div>

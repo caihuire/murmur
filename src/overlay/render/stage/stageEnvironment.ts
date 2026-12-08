@@ -184,7 +184,12 @@ export class StageEnvironment {
   }
 
   public setTheme(themeId: StageTheme): void {
-    this.theme = getStageTheme(themeId);
+    this.setPalette(getStageTheme(themeId));
+  }
+
+  /** Applies a resolved palette (built-in or a generated Random roll). */
+  public setPalette(palette: StageThemePalette): void {
+    this.theme = palette;
     this.applyThemeUniforms(this.theme);
   }
 

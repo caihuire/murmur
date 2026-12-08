@@ -14,6 +14,7 @@ describe('clampConfig', () => {
     expect(clampConfig({ stageTheme: 'dusk-marsh' }).stageTheme).toBe('dusk-marsh');
     expect(clampConfig({ stageTheme: 'twilight-lake' }).stageTheme).toBe('twilight-lake');
     expect(clampConfig({ stageTheme: 'golden-estuary' }).stageTheme).toBe('golden-estuary');
+    expect(clampConfig({ stageTheme: 'random' }).stageTheme).toBe('random');
     expect(clampConfig({ stageTheme: 'neon-city' as never }).stageTheme).toBe('dusk-marsh');
   });
 

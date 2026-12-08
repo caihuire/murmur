@@ -21,7 +21,9 @@ export interface StageThemePalette {
   readonly sunX: number;
 }
 
-export const STAGE_THEMES: Record<StageTheme, StageThemePalette> = {
+export type BuiltInStageTheme = Exclude<StageTheme, 'random'>;
+
+export const STAGE_THEMES: Record<BuiltInStageTheme, StageThemePalette> = {
   'dusk-marsh': {
     id: 'dusk-marsh',
     name: 'Dusk Marsh',
@@ -89,4 +91,153 @@ export function getStageTheme(id: StageTheme | string): StageThemePalette {
     return STAGE_THEMES[id];
   }
   return STAGE_THEMES['dusk-marsh'];
+}
+
+// ---------------------------------------------------------------------------
+// Random theme: seeded jitter around the hand-tuned palettes (never raw RGB),
+// so every roll keeps a believable dusk structure.
+// ---------------------------------------------------------------------------
+
+/** Small fast seeded PRNG returning floats in [0, 1). */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+type Hsl = [number, number, number];
+
+function rgbToHsl(rgb: RgbTuple): Hsl {
+  const [r, g, b] = rgb;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h: number;
+  if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+  else if (max === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  return [h * 60, s, l];
+}
+
+function hueToChannel(p: number, q: number, t: number): number {
+  let tt = t;
+  if (tt < 0) tt += 1;
+  if (tt > 1) tt -= 1;
+  if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+  if (tt < 1 / 2) return q;
+  if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+  return p;
+}
+
+function hslToRgb(h: number, s: number, l: number): RgbTuple {
+  const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+  const hh = (((h % 360) + 360) % 360) / 360;
+  const ss = clamp01(s);
+  const ll = clamp01(l);
+  if (ss === 0) return [ll, ll, ll];
+  const q = ll < 0.5 ? ll * (1 + ss) : ll + ss - ll * ss;
+  const p = 2 * ll - q;
+  return [
+    clamp01(hueToChannel(p, q, hh + 1 / 3)),
+    clamp01(hueToChannel(p, q, hh)),
+    clamp01(hueToChannel(p, q, hh - 1 / 3)),
+  ];
+}
+
+function mixRgb(a: RgbTuple, b: RgbTuple, t: number): RgbTuple {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+}
+
+const COLOR_KEYS = [
+  'skyZenith',
+  'skyUpper',
+  'skyMid',
+  'skyHorizon',
+  'sunGlow',
+  'waterTint',
+  'waterDeep',
+  'treelineColor',
+  'reedColor',
+  'starlingRimTint',
+] as const;
+
+/**
+ * Generates one Random Stage palette from `seed`: blends a hand-tuned base with
+ * up to 35% of a second base, then applies one global hue shift (±24°) plus
+ * gentle saturation/lightness scaling. Same seed → identical palette.
+ */
+export function generateRandomTheme(seed: number): StageThemePalette {
+  const rand = mulberry32(seed);
+  const baseA = STAGE_THEME_LIST[Math.floor(rand() * STAGE_THEME_LIST.length)];
+  const baseB = STAGE_THEME_LIST[Math.floor(rand() * STAGE_THEME_LIST.length)];
+  const blend = rand() * 0.35;
+  const hueShift = (rand() * 2 - 1) * 24;
+  const satScale = 0.8 + rand() * 0.4;
+  const lightScale = 0.9 + rand() * 0.2;
+
+  const colors = {} as Record<(typeof COLOR_KEYS)[number], RgbTuple>;
+  for (const key of COLOR_KEYS) {
+    const [h, s, l] = rgbToHsl(mixRgb(baseA[key], baseB[key], blend));
+    colors[key] = hslToRgb(h + hueShift, s * satScale, l * lightScale);
+  }
+
+  return {
+    id: 'random',
+    name: 'Random',
+    ...colors,
+    treelineHeight: 0.04 + rand() * 0.07,
+    treelineDensity: 0.7 + rand() * 0.7,
+    reedDensity: 0.5 + rand() * 0.5,
+    sunX: 0.4 + rand() * 0.2,
+  };
+}
+
+function defaultSeedSource(): number {
+  return Math.floor(Math.random() * 4294967296) >>> 0;
+}
+
+/**
+ * Resolves the active Stage palette. Random rolls one palette per Stage session
+ * (on switching to Random or entering Stage with Random selected) and re-rolls
+ * on demand; config only ever stores the choice "random", never the palette.
+ */
+export class StageThemeSelector {
+  private palette: StageThemePalette = STAGE_THEMES['dusk-marsh'];
+  private lastTheme: StageTheme | null = null;
+  private wasStage = false;
+
+  constructor(private readonly nextSeed: () => number = defaultSeedSource) {}
+
+  public update(theme: StageTheme, isStage: boolean): StageThemePalette {
+    if (theme === 'random') {
+      const enteringStage = isStage && !this.wasStage;
+      if (this.lastTheme !== 'random' || enteringStage) {
+        this.palette = generateRandomTheme(this.nextSeed());
+      }
+    } else {
+      this.palette = getStageTheme(theme);
+    }
+    this.lastTheme = theme;
+    this.wasStage = isStage;
+    return this.palette;
+  }
+
+  /** Rolls a new Random palette; returns null when Random is not selected. */
+  public reroll(): StageThemePalette | null {
+    if (this.lastTheme !== 'random') return null;
+    this.palette = generateRandomTheme(this.nextSeed());
+    return this.palette;
+  }
+
+  public current(): StageThemePalette {
+    return this.palette;
+  }
 }
