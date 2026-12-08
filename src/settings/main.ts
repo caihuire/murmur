@@ -2,7 +2,15 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { type AppConfig, type AudioStatus, DEFAULT_CONFIG, clampConfig } from '../shared/types.ts';
 
-type SegmentedKey = 'visualMode' | 'starlingTint' | 'dynamicFlockSize' | 'cursorInteract' | 'showHud' | 'silenceBehavior' | 'layerMode';
+type SegmentedKey =
+  | 'visualMode'
+  | 'starlingTint'
+  | 'dynamicFlockSize'
+  | 'cursorInteract'
+  | 'showHud'
+  | 'silenceBehavior'
+  | 'layerMode'
+  | 'stageTheme';
 
 const SLIDER_DEBOUNCE_MS = 50;
 
@@ -28,6 +36,7 @@ const statusLabel = getEl<HTMLSpanElement>('status-label');
 const statusDetail = getEl<HTMLSpanElement>('status-detail');
 
 const starlingTintRow = getEl<HTMLDivElement>('starling-tint-row');
+const stageThemeRow = getEl<HTMLDivElement>('stage-theme-row');
 
 const opacitySlider = getEl<HTMLInputElement>('opacity-slider');
 const opacityValue = getEl<HTMLSpanElement>('opacity-value');
@@ -70,6 +79,9 @@ function renderConfig(cfg: AppConfig): void {
   const tintDisabled = cfg.visualMode === 'luminous';
   starlingTintRow.classList.toggle('is-disabled', tintDisabled);
 
+  const stageThemeDisabled = cfg.layerMode !== 'stage';
+  stageThemeRow.classList.toggle('is-disabled', stageThemeDisabled);
+
   for (const btn of segButtons) {
     const key = btn.dataset.configKey as SegmentedKey | undefined;
     const val = btn.dataset.value;
@@ -81,6 +93,10 @@ function renderConfig(cfg: AppConfig): void {
     if (key === 'starlingTint') {
       btn.disabled = tintDisabled;
       btn.setAttribute('aria-disabled', String(tintDisabled));
+    }
+    if (key === 'stageTheme') {
+      btn.disabled = stageThemeDisabled;
+      btn.setAttribute('aria-disabled', String(stageThemeDisabled));
     }
   }
 

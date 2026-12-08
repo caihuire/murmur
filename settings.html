@@ -300,6 +300,19 @@
         border: 1px solid var(--border-inner);
       }
 
+      .segmented.cols-3 {
+        grid-template-columns: 1fr 1fr 1fr;
+      }
+
+      .segmented.cols-3 .seg-btn {
+        font-size: 10.5px;
+        padding: 0 4px;
+      }
+
+      .stack-row.is-disabled {
+        opacity: 0.42;
+      }
+
       .inline-row .segmented {
         width: 158px;
         flex-shrink: 0;
@@ -521,12 +534,30 @@
 
         <div class="stack-row">
           <span class="control-label">Layer Mode</span>
-          <div class="segmented" role="group" aria-label="Layer Mode">
+          <div class="segmented cols-3" role="group" aria-label="Layer Mode">
             <button type="button" class="seg-btn" data-config-key="layerMode" data-value="desktop" aria-pressed="true">
-              Desktop-level
+              Desktop
             </button>
             <button type="button" class="seg-btn" data-config-key="layerMode" data-value="topmost" aria-pressed="false">
-              Always on Top
+              Topmost
+            </button>
+            <button type="button" class="seg-btn" data-config-key="layerMode" data-value="stage" aria-pressed="false">
+              Stage
+            </button>
+          </div>
+        </div>
+
+        <div id="stage-theme-row" class="stack-row is-disabled">
+          <span class="control-label">Stage Theme</span>
+          <div class="segmented cols-3" role="group" aria-label="Stage Theme">
+            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="dusk-marsh" aria-pressed="true" disabled>
+              Dusk Marsh
+            </button>
+            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="twilight-lake" aria-pressed="false" disabled>
+              Twilight Lake
+            </button>
+            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="golden-estuary" aria-pressed="false" disabled>
+              Golden Estuary
             </button>
           </div>
         </div>
