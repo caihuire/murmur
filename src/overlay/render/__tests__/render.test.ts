@@ -4,6 +4,12 @@ import {
   createStarlingGeometry,
 } from '../starlingGeometry.ts';
 import { createMurmurationMaterial } from '../shaders.ts';
+import {
+  SKY_FRAGMENT_SHADER,
+  SKY_VERTEX_SHADER,
+  WATER_FRAGMENT_SHADER,
+  WATER_VERTEX_SHADER,
+} from '../stage/stageShaders.ts';
 import { writeInstanceMatrices } from '../renderer.ts';
 
 describe('createStarlingGeometry', () => {
@@ -181,6 +187,39 @@ describe('createMurmurationMaterial', () => {
     expect(mat.fragmentShader).toContain('uVisibility');
 
     mat.dispose();
+  });
+
+  it('exposes Stage water clipping and dusk rim-tint uniforms on starling material', () => {
+    const mat = createMurmurationMaterial();
+    expect(mat.uniforms.uClipWaterY).toBeDefined();
+    expect(mat.uniforms.uClipWaterY.value).toBeLessThan(-1000);
+    expect(mat.uniforms.uStageTint).toBeDefined();
+    expect(mat.uniforms.uStageTintStrength).toBeDefined();
+    expect(mat.uniforms.uStageTintStrength.value).toBe(0.0);
+
+    expect(mat.vertexShader).toContain('vWorldPos');
+    expect(mat.fragmentShader).toContain('uClipWaterY');
+    expect(mat.fragmentShader).toContain('uStageTint');
+    expect(mat.fragmentShader).toContain('uStageTintStrength');
+    mat.dispose();
+  });
+});
+
+describe('stageShaders', () => {
+  it('defines sky and water shaders with dynamic horizon, planar reflection, screen-space banks/reeds, and 8-wake uniforms', () => {
+    expect(SKY_VERTEX_SHADER).toContain('vUv');
+    expect(SKY_FRAGMENT_SHADER).toContain('uHorizonScreenY');
+    expect(SKY_FRAGMENT_SHADER).toContain('uTreelineHeight');
+    expect(SKY_FRAGMENT_SHADER).toContain('uSkyHorizon');
+
+    expect(WATER_VERTEX_SHADER).toContain('uTextureMatrix');
+    expect(WATER_VERTEX_SHADER).toContain('vReflCoord');
+    expect(WATER_VERTEX_SHADER).toContain('vClipPos');
+    expect(WATER_FRAGMENT_SHADER).toContain('uReflectionMap');
+    expect(WATER_FRAGMENT_SHADER).toContain('uHorizonScreenY');
+    expect(WATER_FRAGMENT_SHADER).toContain('uWakes[8]');
+    expect(WATER_FRAGMENT_SHADER).toContain('uBass');
+    expect(WATER_FRAGMENT_SHADER).toContain('uReedDensity');
   });
 });
 

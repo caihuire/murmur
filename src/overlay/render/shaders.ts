@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 export interface MurmurationUniforms {
-  [uniform: string]: THREE.IUniform<number>;
+  [uniform: string]: THREE.IUniform<unknown>;
   uVisualMode: THREE.IUniform<number>;
   uTint: THREE.IUniform<number>;
   uOpacity: THREE.IUniform<number>;
@@ -13,6 +13,9 @@ export interface MurmurationUniforms {
   uArousal: THREE.IUniform<number>;
   uValence: THREE.IUniform<number>;
   uTime: THREE.IUniform<number>;
+  uClipWaterY: THREE.IUniform<number>;
+  uStageTint: THREE.IUniform<THREE.Color>;
+  uStageTintStrength: THREE.IUniform<number>;
 }
 
 export const VERTEX_SHADER = /* glsl */ `
@@ -36,6 +39,7 @@ varying float vBandIndex;
 varying float vSeed;
 varying float vBirdAlpha;
 varying float vDepthFade;
+varying vec3 vWorldPos;
 
 void main() {
   vec3 pos = position;
@@ -84,6 +88,7 @@ void main() {
   #endif
 
   vec4 worldPos = modelMatrix * instMat * vec4(pos, 1.0);
+  vWorldPos = worldPos.xyz;
   vWorldNormal = normalize(mat3(modelMatrix) * mat3(instMat) * nLocal);
   vec3 toCam = cameraPosition - worldPos.xyz;
   float camDist = length(toCam);
@@ -119,8 +124,17 @@ varying float vBandIndex;
 varying float vSeed;
 varying float vBirdAlpha;
 varying float vDepthFade;
+varying vec3 vWorldPos;
+
+uniform float uClipWaterY;
+uniform vec3 uStageTint;
+uniform float uStageTintStrength;
 
 void main() {
+  if (vWorldPos.y < uClipWaterY) {
+    discard;
+  }
+
   vec3 N = normalize(vWorldNormal);
   if (!gl_FrontFacing) {
     N = -N;
@@ -166,6 +180,10 @@ void main() {
     lightPlumage += vec3(0.95, 0.97, 1.0) * (fresnel * 0.28 + spec * 0.36);
 
     vec3 color = mix(darkPlumage, lightPlumage, clamp(uTint, 0.0, 1.0));
+    if (uStageTintStrength > 0.001) {
+      float stageRim = fresnel * 0.65 + spec * 0.45 + wingEdge * 0.25;
+      color = mix(color, color * 0.72 + uStageTint * (0.28 + 0.55 * stageRim), clamp(uStageTintStrength, 0.0, 1.0));
+    }
     color = clamp(color, 0.0, 1.0);
 
     // Subtle atmospheric depth fade so distant layers soften while foreground ridges stay ink-black
@@ -227,6 +245,9 @@ export function createMurmurationMaterial(): THREE.ShaderMaterial {
     uArousal: { value: 0.0 },
     uValence: { value: 0.5 },
     uTime: { value: 0.0 },
+    uClipWaterY: { value: -9999.0 },
+    uStageTint: { value: new THREE.Color(0.98, 0.72, 0.54) },
+    uStageTintStrength: { value: 0.0 },
   };
 
   return new THREE.ShaderMaterial({
