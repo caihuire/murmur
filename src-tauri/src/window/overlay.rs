@@ -343,6 +343,13 @@ mod win {
                     )
                     .map_err(|e| format!("SetWindowPos enter stage failed: {e}"))?;
 
+                    // The overlay is created with `skipTaskbar: true`, which makes tao call
+                    // ITaskbarList::DeleteTab. That shell-level removal persists regardless of
+                    // WS_EX_APPWINDOW, hiding Stage from the taskbar and Alt-Tab until AddTab.
+                    window
+                        .set_skip_taskbar(false)
+                        .map_err(|e| format!("set_skip_taskbar(false) failed: {e}"))?;
+
                     let _ = SetForegroundWindow(hwnd);
                     let _ = window.set_focus();
                     Ok(())
@@ -350,6 +357,11 @@ mod win {
                 LayerMode::Topmost | LayerMode::Desktop if prev_mode == LayerMode::Stage => {
                     // Leaving Stage: hide briefly so Explorer removes the taskbar button cleanly.
                     let _ = ShowWindow(hwnd, SW_HIDE);
+
+                    // Re-apply the overlay's skip-taskbar mark (ITaskbarList::DeleteTab).
+                    window
+                        .set_skip_taskbar(true)
+                        .map_err(|e| format!("set_skip_taskbar(true) failed: {e}"))?;
 
                     window
                         .set_ignore_cursor_events(true)
