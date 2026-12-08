@@ -1,6 +1,12 @@
 import type { AudioFrame } from '../../shared/types.ts';
 import { SpatialHash3D } from './spatialHash.ts';
 import {
+  STAGE_CENTER_OFFSET_Y,
+  WATER_LIFT_ZONE,
+  WATER_MIN_CLEARANCE,
+  Y_WATER,
+} from '../render/stage/stageConstants.ts';
+import {
   AttractorSystem,
   SPINE_SAMPLES,
   SPINE_STRIDE,
@@ -290,12 +296,21 @@ export class FlockSimulation {
     this.count = clamped;
   }
 
-  private respawnBirdAtEdge(i: number, targetX: number, targetY: number, targetZ: number): void {
+  private respawnBirdAtEdge(
+    i: number,
+    targetX: number,
+    targetY: number,
+    targetZ: number,
+    stageMode = false,
+  ): void {
     const i3 = i * 3;
     const s = this.seed[i];
     const angle = s * TWO_PI + this.simTime * 0.37;
     const sideX = Math.cos(angle) * (BOUND_X * 0.92);
-    const sideY = (Math.sin(s * 17.3 + this.simTime * 0.23) * 0.65 + 0.1) * (BOUND_Y * 0.82);
+    let sideY = (Math.sin(s * 17.3 + this.simTime * 0.23) * 0.65 + 0.1) * (BOUND_Y * 0.82);
+    if (stageMode) {
+      sideY = Math.max(Y_WATER + WATER_MIN_CLEARANCE + 2.0, sideY + STAGE_CENTER_OFFSET_Y);
+    }
     const sideZ = Math.sin(angle) * (BOUND_Z * 0.85);
     this.pos[i3] = sideX;
     this.pos[i3 + 1] = sideY;
@@ -321,10 +336,16 @@ export class FlockSimulation {
     sensitivity: number,
     silenceBehavior: 'fade' | 'glide',
     dynamicFlockSize = false,
+    stageMode = false,
   ): void {
     if (!Number.isFinite(dt) || dt <= 0) return;
     const h = Math.min(dt, 0.05);
     const sens = Number.isFinite(sensitivity) ? Math.min(Math.max(sensitivity, 0.3), 2.5) : 1.0;
+
+    // Stage framing: lower vertical center and a soft water-floor cushion (no-op in Overlay).
+    const stageOffsetY = stageMode ? STAGE_CENTER_OFFSET_Y : 0.0;
+    const waterFloorY = Y_WATER + WATER_MIN_CLEARANCE;
+    const waterLiftStartY = waterFloorY + WATER_LIFT_ZONE;
 
     this.simTime += h;
     if (this.beatCooldown > 0) {
@@ -379,7 +400,7 @@ export class FlockSimulation {
       if (target > this.count) {
         for (let i = this.count; i < target; i++) {
           if (birdAlpha[i] <= 0.002) {
-            this.respawnBirdAtEdge(i, att.primary.x, att.primary.y, att.primary.z);
+            this.respawnBirdAtEdge(i, att.primary.x, att.primary.y, att.primary.z, stageMode);
           }
         }
         this.count = target;
@@ -789,7 +810,7 @@ export class FlockSimulation {
       const invNLen = thickOff / nLen;
 
       const goalX = cxS + wxS * rv + nxS * archFactor + nxS * invNLen;
-      const goalY = cyS + wyS * rv + nyS * archFactor + nyS * invNLen;
+      const goalY = cyS + wyS * rv + nyS * archFactor + nyS * invNLen + stageOffsetY;
       const goalZ = czS + wzS * rv + nzS * archFactor + nzS * invNLen;
 
       // Soft spring pull onto the folded 3D sheet (clamped so birds curve gracefully rather than snapping)
@@ -805,7 +826,7 @@ export class FlockSimulation {
 
       // Blend in hollow Torus Ring radial shell & swirl when torusWeight or vortex swirl is active
       const axOff = target.x - x;
-      const ayOff = target.y - y;
+      const ayOff = target.y + stageOffsetY - y;
       const azOff = target.z - z;
       const horizLen = Math.sqrt(axOff * axOff + azOff * azOff);
       if (horizLen > 1e-3) {
@@ -865,8 +886,19 @@ export class FlockSimulation {
       if (x > BOUND_X * 0.78) bndFx = -(x - BOUND_X * 0.78) * 1.4;
       else if (x < -BOUND_X * 0.78) bndFx = -(x + BOUND_X * 0.78) * 1.4;
 
-      if (y > BOUND_Y * 0.75) bndFy = -(y - BOUND_Y * 0.75) * 1.8;
-      else if (y < -BOUND_Y * 0.75) bndFy = -(y + BOUND_Y * 0.75) * 1.8;
+      if (stageMode) {
+        if (y > 22.0) bndFy = -(y - 22.0) * 1.9;
+        if (y < waterLiftStartY) {
+          const depth = waterLiftStartY - y;
+          bndFy += depth * 2.4 + depth * depth * 0.28;
+          if (vy < 0) {
+            bndFy += -vy * 2.2;
+          }
+        }
+      } else {
+        if (y > BOUND_Y * 0.75) bndFy = -(y - BOUND_Y * 0.75) * 1.8;
+        else if (y < -BOUND_Y * 0.75) bndFy = -(y + BOUND_Y * 0.75) * 1.8;
+      }
 
       if (z > BOUND_Z * 0.78) bndFz = -(z - BOUND_Z * 0.78) * 1.4;
       else if (z < -BOUND_Z * 0.78) bndFz = -(z + BOUND_Z * 0.78) * 1.4;
@@ -1004,6 +1036,7 @@ export class FlockSimulation {
       else if (nx < -HARD_BOUND_X) { nx = -HARD_BOUND_X; nvx = Math.abs(nvx); }
 
       if (ny > HARD_BOUND_Y) { ny = HARD_BOUND_Y; nvy = -Math.abs(nvy); }
+      else if (stageMode && ny < waterFloorY) { ny = waterFloorY; nvy = Math.abs(nvy) * 0.35 + 1.5; }
       else if (ny < -HARD_BOUND_Y) { ny = -HARD_BOUND_Y; nvy = Math.abs(nvy); }
 
       if (nz > HARD_BOUND_Z) { nz = HARD_BOUND_Z; nvz = -Math.abs(nvz); }

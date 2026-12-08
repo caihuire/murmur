@@ -3,6 +3,7 @@ import type { AudioFrame } from '../../../shared/types.ts';
 import { SpatialHash3D } from '../spatialHash.ts';
 import { AttractorSystem } from '../attractors.ts';
 import { classifyFormation, classifyMood, FlockSimulation } from '../flock.ts';
+import { WATER_MIN_CLEARANCE, Y_WATER } from '../../render/stage/stageConstants.ts';
 
 function makeAudio(overrides: Partial<AudioFrame> = {}): AudioFrame {
   return {
@@ -617,5 +618,62 @@ describe('FlockSimulation', () => {
     }
     expect(dropSim.diagnostics.formation).toBe('Dual Vortex');
     expect(centroidSep(dropSim)).toBeGreaterThan(10.0);
+  });
+
+  it('enforces water-floor cushion and lower framing in stageMode while leaving Overlay mode unchanged', () => {
+    const dt = 1 / 60;
+    const active = makeAudio({
+      bass: 0.65,
+      mid: 0.7,
+      high: 0.5,
+      energy: 0.7,
+      beat: 0.4,
+      arousal: 0.6,
+      valence: 0.55,
+    });
+
+    // Stage mode: force birds near/below water plane and verify hard floor & cushion
+    const stageSim = new FlockSimulation(600);
+    stageSim.setCount(400);
+    for (let i = 0; i < 400; i++) {
+      stageSim.pos[i * 3 + 1] = Y_WATER - 5.0;
+      stageSim.vel[i * 3 + 1] = -12.0;
+    }
+
+    const hardFloor = Y_WATER + WATER_MIN_CLEARANCE;
+    for (let f = 0; f < 120; f++) {
+      stageSim.step(dt, active, 1.0, 'glide', false, true);
+      for (let i = 0; i < stageSim.count; i++) {
+        expect(stageSim.pos[i * 3 + 1]).toBeGreaterThanOrEqual(hardFloor - 1e-4);
+      }
+    }
+
+    // Compare average vertical center: Stage mode frames lower than Overlay mode
+    const overlaySim = new FlockSimulation(600);
+    overlaySim.setCount(400);
+    const freshStageSim = new FlockSimulation(600);
+    freshStageSim.setCount(400);
+    for (let f = 0; f < 180; f++) {
+      overlaySim.step(dt, active, 1.0, 'glide', false, false);
+      freshStageSim.step(dt, active, 1.0, 'glide', false, true);
+    }
+
+    let overlayAvgY = 0;
+    let stageAvgY = 0;
+    for (let i = 0; i < 400; i++) {
+      overlayAvgY += overlaySim.pos[i * 3 + 1];
+      stageAvgY += freshStageSim.pos[i * 3 + 1];
+    }
+    overlayAvgY /= 400;
+    stageAvgY /= 400;
+    expect(stageAvgY).toBeLessThan(overlayAvgY - 2.0);
+
+    // Overlay mode allows birds below Y_WATER (unchanged from v1)
+    const overlayLow = new FlockSimulation(300);
+    overlayLow.setCount(100);
+    overlayLow.pos[1] = Y_WATER - 10.0;
+    overlayLow.vel[1] = -2.0;
+    overlayLow.step(dt, active, 1.0, 'glide', false, false);
+    expect(overlayLow.pos[1]).toBeLessThan(hardFloor);
   });
 });
