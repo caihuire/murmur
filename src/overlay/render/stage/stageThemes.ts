@@ -19,6 +19,26 @@ export interface StageThemePalette {
   readonly treelineDensity: number;
   readonly reedDensity: number;
   readonly sunX: number;
+  /** Sun elevation above horizon in normalized sky units (-0.04..0.14). */
+  readonly sunElevation: number;
+  /** Cloud deck density (0 = clear sky, 1 = dramatic full deck). */
+  readonly cloudCoverage: number;
+  /** Low-lying atmospheric horizon mist intensity (0..1). */
+  readonly mistDensity: number;
+  /** Far mountain / headland silhouette prominence (0..1). */
+  readonly mountainHeight: number;
+  /** Treeline silhouette character: 0 = rounded deciduous/willow, 1 = serrated conifers. */
+  readonly treeStyle: number;
+  /** Upper-sky twilight star visibility (0..1). */
+  readonly starVisibility: number;
+  /** Crescent moon presence in upper sky (0..1). */
+  readonly moonPresence: number;
+  /** Water surface calmness (0 = breezy ripples, 1 = near-mirror glass). */
+  readonly waterCalmness: number;
+  /** Cattail / bulrush prominence in foreground reeds (0..1). */
+  readonly cattailDensity: number;
+  /** Deterministic seed for foreground botanical layout & sky noise offset. */
+  readonly landscapeSeed: number;
 }
 
 export type BuiltInStageTheme = Exclude<StageTheme, 'random'>;
@@ -41,42 +61,72 @@ export const STAGE_THEMES: Record<BuiltInStageTheme, StageThemePalette> = {
     treelineDensity: 1.0,
     reedDensity: 1.0,
     sunX: 0.52,
+    sunElevation: 0.042,
+    cloudCoverage: 0.56,
+    mistDensity: 0.72,
+    mountainHeight: 0.24,
+    treeStyle: 0.12,
+    starVisibility: 0.18,
+    moonPresence: 0.0,
+    waterCalmness: 0.62,
+    cattailDensity: 0.9,
+    landscapeSeed: 1.37,
   },
   'twilight-lake': {
     id: 'twilight-lake',
     name: 'Twilight Lake',
-    skyZenith: [0.09, 0.14, 0.28],
-    skyUpper: [0.17, 0.24, 0.42],
-    skyMid: [0.34, 0.40, 0.58],
-    skyHorizon: [0.68, 0.64, 0.78],
-    sunGlow: [0.84, 0.80, 0.96],
-    waterTint: [0.66, 0.70, 0.86],
-    waterDeep: [0.07, 0.10, 0.19],
-    treelineColor: [0.05, 0.07, 0.13],
-    reedColor: [0.04, 0.05, 0.10],
-    starlingRimTint: [0.72, 0.76, 0.94],
+    skyZenith: [0.06, 0.10, 0.23],
+    skyUpper: [0.14, 0.20, 0.38],
+    skyMid: [0.32, 0.37, 0.56],
+    skyHorizon: [0.68, 0.62, 0.76],
+    sunGlow: [0.88, 0.80, 0.96],
+    waterTint: [0.68, 0.72, 0.88],
+    waterDeep: [0.05, 0.08, 0.16],
+    treelineColor: [0.04, 0.06, 0.12],
+    reedColor: [0.03, 0.045, 0.09],
+    starlingRimTint: [0.74, 0.78, 0.96],
     treelineHeight: 0.105,
     treelineDensity: 1.35,
     reedDensity: 0.65,
     sunX: 0.48,
+    sunElevation: -0.055,
+    cloudCoverage: 0.30,
+    mistDensity: 0.54,
+    mountainHeight: 0.92,
+    treeStyle: 0.92,
+    starVisibility: 0.92,
+    moonPresence: 1.0,
+    waterCalmness: 0.82,
+    cattailDensity: 0.15,
+    landscapeSeed: 4.81,
   },
   'golden-estuary': {
     id: 'golden-estuary',
     name: 'Golden Estuary',
-    skyZenith: [0.32, 0.18, 0.19],
-    skyUpper: [0.58, 0.30, 0.26],
-    skyMid: [0.86, 0.52, 0.36],
-    skyHorizon: [0.99, 0.78, 0.44],
-    sunGlow: [1.0, 0.90, 0.62],
-    waterTint: [0.94, 0.68, 0.44],
-    waterDeep: [0.19, 0.12, 0.10],
-    treelineColor: [0.11, 0.07, 0.06],
-    reedColor: [0.07, 0.045, 0.04],
-    starlingRimTint: [1.0, 0.78, 0.46],
+    skyZenith: [0.28, 0.16, 0.19],
+    skyUpper: [0.56, 0.28, 0.24],
+    skyMid: [0.88, 0.50, 0.33],
+    skyHorizon: [1.0, 0.79, 0.42],
+    sunGlow: [1.0, 0.92, 0.64],
+    waterTint: [0.95, 0.70, 0.44],
+    waterDeep: [0.17, 0.11, 0.09],
+    treelineColor: [0.10, 0.065, 0.055],
+    reedColor: [0.065, 0.042, 0.036],
+    starlingRimTint: [1.0, 0.80, 0.48],
     treelineHeight: 0.045,
     treelineDensity: 0.75,
     reedDensity: 0.82,
     sunX: 0.54,
+    sunElevation: 0.068,
+    cloudCoverage: 0.68,
+    mistDensity: 0.58,
+    mountainHeight: 0.38,
+    treeStyle: 0.25,
+    starVisibility: 0.04,
+    moonPresence: 0.0,
+    waterCalmness: 0.42,
+    cattailDensity: 0.45,
+    landscapeSeed: 8.23,
   },
 };
 
@@ -189,6 +239,9 @@ export function generateRandomTheme(seed: number): StageThemePalette {
     colors[key] = hslToRgb(h + hueShift, s * satScale, l * lightScale);
   }
 
+  const lerpNum = (a: number, b: number, t: number) => a + (b - a) * t;
+  const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+
   return {
     id: 'random',
     name: 'Random',
@@ -197,6 +250,16 @@ export function generateRandomTheme(seed: number): StageThemePalette {
     treelineDensity: 0.7 + rand() * 0.7,
     reedDensity: 0.5 + rand() * 0.5,
     sunX: 0.4 + rand() * 0.2,
+    sunElevation: -0.04 + rand() * 0.115,
+    cloudCoverage: clamp01(lerpNum(baseA.cloudCoverage, baseB.cloudCoverage, blend) + (rand() - 0.5) * 0.35),
+    mistDensity: clamp01(0.35 + rand() * 0.5),
+    mountainHeight: clamp01(lerpNum(baseA.mountainHeight, baseB.mountainHeight, blend) + (rand() - 0.5) * 0.45),
+    treeStyle: clamp01(lerpNum(baseA.treeStyle, baseB.treeStyle, blend) + (rand() - 0.5) * 0.4),
+    starVisibility: clamp01(lerpNum(baseA.starVisibility, baseB.starVisibility, blend) + (rand() - 0.5) * 0.25),
+    moonPresence: rand() < 0.38 ? 1.0 : 0.0,
+    waterCalmness: clamp01(0.35 + rand() * 0.55),
+    cattailDensity: clamp01(rand()),
+    landscapeSeed: rand() * 40.0,
   };
 }
 

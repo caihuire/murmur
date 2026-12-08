@@ -10,6 +10,7 @@ import {
   WATER_VERTEX_SHADER,
 } from './stageShaders.ts';
 import { getStageTheme, type StageThemePalette } from './stageThemes.ts';
+import { ForegroundFoliage } from './foregroundFoliage.ts';
 import { WakeTracker } from './wakeTracker.ts';
 
 const BIAS_MATRIX = new THREE.Matrix4().set(
@@ -74,6 +75,7 @@ export class StageEnvironment {
   private readonly waterScene: THREE.Scene;
   private readonly waterGeometry: THREE.PlaneGeometry;
   private readonly waterMaterial: THREE.ShaderMaterial;
+  private readonly foliage: ForegroundFoliage;
 
   private readonly reflCamera: THREE.PerspectiveCamera;
   private readonly textureMatrix = new THREE.Matrix4();
@@ -117,6 +119,14 @@ export class StageEnvironment {
         uTreelineHeight: { value: 0.068 },
         uTreelineDensity: { value: 1.0 },
         uSunX: { value: 0.52 },
+        uSunElevation: { value: 0.042 },
+        uCloudCoverage: { value: 0.56 },
+        uMistDensity: { value: 0.72 },
+        uMountainHeight: { value: 0.24 },
+        uTreeStyle: { value: 0.12 },
+        uStarVisibility: { value: 0.18 },
+        uMoonPresence: { value: 0.0 },
+        uLandscapeSeed: { value: 1.37 },
       },
     });
     const skyMesh = new THREE.Mesh(this.skyGeometry, this.skyMaterial);
@@ -149,9 +159,19 @@ export class StageEnvironment {
         uSunGlow: { value: new THREE.Color() },
         uWaterTint: { value: new THREE.Color() },
         uWaterDeep: { value: new THREE.Color() },
-        uReedColor: { value: new THREE.Color() },
-        uReedDensity: { value: 1.0 },
+        uTreelineColor: { value: new THREE.Color() },
+        uTreelineHeight: { value: 0.068 },
+        uTreelineDensity: { value: 1.0 },
         uSunX: { value: 0.52 },
+        uSunElevation: { value: 0.042 },
+        uCloudCoverage: { value: 0.56 },
+        uMistDensity: { value: 0.72 },
+        uMountainHeight: { value: 0.24 },
+        uTreeStyle: { value: 0.12 },
+        uStarVisibility: { value: 0.18 },
+        uMoonPresence: { value: 0.0 },
+        uWaterCalmness: { value: 0.62 },
+        uLandscapeSeed: { value: 1.37 },
         uWakes: { value: this.wakeUniforms },
       },
     });
@@ -160,6 +180,7 @@ export class StageEnvironment {
     waterMesh.frustumCulled = false;
     this.waterScene.add(waterMesh);
 
+    this.foliage = new ForegroundFoliage();
     this.reflCamera = new THREE.PerspectiveCamera(45, 16 / 9, 0.5, 600);
     this.applyThemeUniforms(this.theme);
   }
@@ -238,6 +259,14 @@ export class StageEnvironment {
     s.uTreelineHeight.value = p.treelineHeight;
     s.uTreelineDensity.value = p.treelineDensity;
     s.uSunX.value = p.sunX;
+    s.uSunElevation.value = p.sunElevation;
+    s.uCloudCoverage.value = p.cloudCoverage;
+    s.uMistDensity.value = p.mistDensity;
+    s.uMountainHeight.value = p.mountainHeight;
+    s.uTreeStyle.value = p.treeStyle;
+    s.uStarVisibility.value = p.starVisibility;
+    s.uMoonPresence.value = p.moonPresence;
+    s.uLandscapeSeed.value = p.landscapeSeed;
 
     const w = this.waterMaterial.uniforms;
     (w.uSkyZenith.value as THREE.Color).setRGB(p.skyZenith[0], p.skyZenith[1], p.skyZenith[2]);
@@ -247,9 +276,25 @@ export class StageEnvironment {
     (w.uSunGlow.value as THREE.Color).setRGB(p.sunGlow[0], p.sunGlow[1], p.sunGlow[2]);
     (w.uWaterTint.value as THREE.Color).setRGB(p.waterTint[0], p.waterTint[1], p.waterTint[2]);
     (w.uWaterDeep.value as THREE.Color).setRGB(p.waterDeep[0], p.waterDeep[1], p.waterDeep[2]);
-    (w.uReedColor.value as THREE.Color).setRGB(p.reedColor[0], p.reedColor[1], p.reedColor[2]);
-    w.uReedDensity.value = p.reedDensity;
+    (w.uTreelineColor.value as THREE.Color).setRGB(
+      p.treelineColor[0],
+      p.treelineColor[1],
+      p.treelineColor[2],
+    );
+    w.uTreelineHeight.value = p.treelineHeight;
+    w.uTreelineDensity.value = p.treelineDensity;
     w.uSunX.value = p.sunX;
+    w.uSunElevation.value = p.sunElevation;
+    w.uCloudCoverage.value = p.cloudCoverage;
+    w.uMistDensity.value = p.mistDensity;
+    w.uMountainHeight.value = p.mountainHeight;
+    w.uTreeStyle.value = p.treeStyle;
+    w.uStarVisibility.value = p.starVisibility;
+    w.uMoonPresence.value = p.moonPresence;
+    w.uWaterCalmness.value = p.waterCalmness;
+    w.uLandscapeSeed.value = p.landscapeSeed;
+
+    this.foliage.applyTheme(p);
   }
 
   public renderStage(
@@ -304,6 +349,9 @@ export class StageEnvironment {
     w.uBass.value = bass;
     w.uAudioEnergy.value = energy;
 
+    // Update foreground reeds & dusk air motes
+    this.foliage.update(elapsedSec, mainCam.aspect, bass, energy);
+
     // Update starling dusk rim-tint uniform
     const rim = this.theme.starlingRimTint;
     (flockUniforms.uStageTint.value as THREE.Color).setRGB(rim[0], rim[1], rim[2]);
@@ -339,6 +387,9 @@ export class StageEnvironment {
       renderer.render(flockScene, mainCam);
     }
 
+    // Pass 5: Foreground 3D botanical reed/cattail silhouettes & dusk motes
+    renderer.render(this.foliage.scene, this.foliage.camera);
+
     renderer.autoClear = prevAutoClear;
     flockMesh.visible = true;
   }
@@ -349,5 +400,6 @@ export class StageEnvironment {
     this.skyMaterial.dispose();
     this.waterGeometry.dispose();
     this.waterMaterial.dispose();
+    this.foliage.dispose();
   }
 }

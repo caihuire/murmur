@@ -206,11 +206,13 @@ describe('createMurmurationMaterial', () => {
 });
 
 describe('stageShaders', () => {
-  it('defines sky and water shaders with dynamic horizon, planar reflection, screen-space banks/reeds, and 8-wake uniforms', () => {
+  it('defines sky and water shaders with dynamic horizon, shared landscape/cloud reflection, planar bird reflection, and 8-wake uniforms', () => {
     expect(SKY_VERTEX_SHADER).toContain('vUv');
     expect(SKY_FRAGMENT_SHADER).toContain('uHorizonScreenY');
     expect(SKY_FRAGMENT_SHADER).toContain('uTreelineHeight');
     expect(SKY_FRAGMENT_SHADER).toContain('uSkyHorizon');
+    expect(SKY_FRAGMENT_SHADER).toContain('uCloudCoverage');
+    expect(SKY_FRAGMENT_SHADER).toContain('evalStageBackdrop');
 
     expect(WATER_VERTEX_SHADER).toContain('uTextureMatrix');
     expect(WATER_VERTEX_SHADER).toContain('vReflCoord');
@@ -219,7 +221,8 @@ describe('stageShaders', () => {
     expect(WATER_FRAGMENT_SHADER).toContain('uHorizonScreenY');
     expect(WATER_FRAGMENT_SHADER).toContain('uWakes[8]');
     expect(WATER_FRAGMENT_SHADER).toContain('uBass');
-    expect(WATER_FRAGMENT_SHADER).toContain('uReedDensity');
+    expect(WATER_FRAGMENT_SHADER).toContain('evalStageBackdrop');
+    expect(WATER_FRAGMENT_SHADER).toContain('uWaterCalmness');
   });
 });
 
