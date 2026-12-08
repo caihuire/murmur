@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { type AppConfig, type AudioFrame, type CursorState, DEFAULT_CONFIG } from '../shared/types.ts';
+import { type AppConfig, type AudioFrame, type CursorState, DEFAULT_CONFIG, clampConfig } from '../shared/types.ts';
 import { FlockSimulation } from './sim/flock.ts';
 import { MAX_BIRDS, MurmurationRenderer } from './render/renderer.ts';
 import { OverlayHud } from './hud.ts';
@@ -39,35 +39,6 @@ function makeSilentAudio(): AudioFrame {
     valence: 0.5,
     isSilent: true,
     captureEpochMs: 0,
-  };
-}
-
-function clampConfig(cfg: AppConfig): AppConfig {
-  return {
-    paused: Boolean(cfg.paused),
-    visualMode: cfg.visualMode === 'luminous' ? 'luminous' : 'starlings',
-    layerMode: cfg.layerMode === 'topmost' ? 'topmost' : 'desktop',
-    starlingTint: cfg.starlingTint === 'light' ? 'light' : 'dark',
-    opacity: Number.isFinite(cfg.opacity) ? Math.min(1.0, Math.max(0.2, cfg.opacity)) : DEFAULT_CONFIG.opacity,
-    flockSize: Number.isFinite(cfg.flockSize)
-      ? Math.min(MAX_BIRDS, Math.max(300, Math.round(cfg.flockSize)))
-      : DEFAULT_CONFIG.flockSize,
-    birdScale: Number.isFinite(cfg.birdScale)
-      ? Math.min(1.2, Math.max(0.25, cfg.birdScale))
-      : DEFAULT_CONFIG.birdScale,
-    dynamicFlockSize:
-      typeof cfg.dynamicFlockSize === 'boolean'
-        ? cfg.dynamicFlockSize
-        : DEFAULT_CONFIG.dynamicFlockSize,
-    cursorInteract:
-      typeof cfg.cursorInteract === 'boolean'
-        ? cfg.cursorInteract
-        : DEFAULT_CONFIG.cursorInteract,
-    showHud: typeof cfg.showHud === 'boolean' ? cfg.showHud : DEFAULT_CONFIG.showHud,
-    sensitivity: Number.isFinite(cfg.sensitivity)
-      ? Math.min(2.5, Math.max(0.3, cfg.sensitivity))
-      : DEFAULT_CONFIG.sensitivity,
-    silenceBehavior: cfg.silenceBehavior === 'glide' ? 'glide' : 'fade',
   };
 }
 

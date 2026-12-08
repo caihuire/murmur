@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { type AppConfig, type AudioStatus, DEFAULT_CONFIG } from '../shared/types.ts';
+import { type AppConfig, type AudioStatus, DEFAULT_CONFIG, clampConfig } from '../shared/types.ts';
 
 type SegmentedKey = 'visualMode' | 'starlingTint' | 'dynamicFlockSize' | 'cursorInteract' | 'showHud' | 'silenceBehavior' | 'layerMode';
 
@@ -49,49 +49,6 @@ let debounceTimer: number | null = null;
 let isSending = false;
 let needsResend = false;
 let hasLocalEdit = false;
-
-function clampConfig(cfg: Partial<AppConfig>): AppConfig {
-  const opacity =
-    typeof cfg.opacity === 'number' && Number.isFinite(cfg.opacity)
-      ? Math.round(Math.min(1.0, Math.max(0.2, cfg.opacity)) * 100) / 100
-      : DEFAULT_CONFIG.opacity;
-
-  const flockSize =
-    typeof cfg.flockSize === 'number' && Number.isFinite(cfg.flockSize)
-      ? Math.min(12000, Math.max(300, Math.round(cfg.flockSize)))
-      : DEFAULT_CONFIG.flockSize;
-
-  const birdScale =
-    typeof cfg.birdScale === 'number' && Number.isFinite(cfg.birdScale)
-      ? Math.round(Math.min(1.2, Math.max(0.25, cfg.birdScale)) * 100) / 100
-      : DEFAULT_CONFIG.birdScale;
-
-  const sensitivity =
-    typeof cfg.sensitivity === 'number' && Number.isFinite(cfg.sensitivity)
-      ? Math.round(Math.min(2.5, Math.max(0.3, cfg.sensitivity)) * 100) / 100
-      : DEFAULT_CONFIG.sensitivity;
-
-  return {
-    paused: Boolean(cfg.paused),
-    visualMode: cfg.visualMode === 'luminous' ? 'luminous' : 'starlings',
-    layerMode: cfg.layerMode === 'topmost' ? 'topmost' : 'desktop',
-    starlingTint: cfg.starlingTint === 'light' ? 'light' : 'dark',
-    opacity,
-    flockSize,
-    birdScale,
-    dynamicFlockSize:
-      typeof cfg.dynamicFlockSize === 'boolean'
-        ? cfg.dynamicFlockSize
-        : DEFAULT_CONFIG.dynamicFlockSize,
-    cursorInteract:
-      typeof cfg.cursorInteract === 'boolean'
-        ? cfg.cursorInteract
-        : DEFAULT_CONFIG.cursorInteract,
-    showHud: typeof cfg.showHud === 'boolean' ? cfg.showHud : DEFAULT_CONFIG.showHud,
-    sensitivity,
-    silenceBehavior: cfg.silenceBehavior === 'glide' ? 'glide' : 'fade',
-  };
-}
 
 function setSliderFill(slider: HTMLInputElement, value: number, min: number, max: number): void {
   const pct = max > min ? ((value - min) / (max - min)) * 100 : 0;

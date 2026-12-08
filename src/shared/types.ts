@@ -25,10 +25,16 @@ export interface CursorState {
   active: boolean;  // true when cursor is inside the overlay monitor bounds
 }
 
+export type LayerModeSetting = 'desktop' | 'topmost' | 'stage';
+export type StageTheme = 'dusk-marsh' | 'twilight-lake' | 'golden-estuary';
+
+export const MAX_FLOCK_SIZE = 12000;
+
 export interface AppConfig {
   paused: boolean;
   visualMode: 'starlings' | 'luminous';
-  layerMode: 'desktop' | 'topmost';
+  layerMode: LayerModeSetting;
+  stageTheme: StageTheme;
   starlingTint: 'dark' | 'light';
   opacity: number;                    // 0.2..1.0
   flockSize: number;                  // 300..12000 (fixed count, or max cap when dynamicFlockSize is true)
@@ -44,6 +50,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   paused: false,
   visualMode: 'starlings',
   layerMode: 'desktop',
+  stageTheme: 'dusk-marsh',
   starlingTint: 'dark',
   opacity: 0.92,
   flockSize: 6000,
@@ -54,3 +61,61 @@ export const DEFAULT_CONFIG: AppConfig = {
   sensitivity: 1.0,
   silenceBehavior: 'fade',
 };
+
+function clampLayerMode(value: unknown): LayerModeSetting {
+  if (value === 'topmost' || value === 'stage') {
+    return value;
+  }
+  return 'desktop';
+}
+
+function clampStageTheme(value: unknown): StageTheme {
+  if (value === 'twilight-lake' || value === 'golden-estuary') {
+    return value;
+  }
+  return 'dusk-marsh';
+}
+
+export function clampConfig(cfg: Partial<AppConfig>): AppConfig {
+  const opacity =
+    typeof cfg.opacity === 'number' && Number.isFinite(cfg.opacity)
+      ? Math.round(Math.min(1.0, Math.max(0.2, cfg.opacity)) * 100) / 100
+      : DEFAULT_CONFIG.opacity;
+
+  const flockSize =
+    typeof cfg.flockSize === 'number' && Number.isFinite(cfg.flockSize)
+      ? Math.min(MAX_FLOCK_SIZE, Math.max(300, Math.round(cfg.flockSize)))
+      : DEFAULT_CONFIG.flockSize;
+
+  const birdScale =
+    typeof cfg.birdScale === 'number' && Number.isFinite(cfg.birdScale)
+      ? Math.round(Math.min(1.2, Math.max(0.25, cfg.birdScale)) * 100) / 100
+      : DEFAULT_CONFIG.birdScale;
+
+  const sensitivity =
+    typeof cfg.sensitivity === 'number' && Number.isFinite(cfg.sensitivity)
+      ? Math.round(Math.min(2.5, Math.max(0.3, cfg.sensitivity)) * 100) / 100
+      : DEFAULT_CONFIG.sensitivity;
+
+  return {
+    paused: Boolean(cfg.paused),
+    visualMode: cfg.visualMode === 'luminous' ? 'luminous' : 'starlings',
+    layerMode: clampLayerMode(cfg.layerMode),
+    stageTheme: clampStageTheme(cfg.stageTheme),
+    starlingTint: cfg.starlingTint === 'light' ? 'light' : 'dark',
+    opacity,
+    flockSize,
+    birdScale,
+    dynamicFlockSize:
+      typeof cfg.dynamicFlockSize === 'boolean'
+        ? cfg.dynamicFlockSize
+        : DEFAULT_CONFIG.dynamicFlockSize,
+    cursorInteract:
+      typeof cfg.cursorInteract === 'boolean'
+        ? cfg.cursorInteract
+        : DEFAULT_CONFIG.cursorInteract,
+    showHud: typeof cfg.showHud === 'boolean' ? cfg.showHud : DEFAULT_CONFIG.showHud,
+    sensitivity,
+    silenceBehavior: cfg.silenceBehavior === 'glide' ? 'glide' : 'fade',
+  };
+}
