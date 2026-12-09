@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { type Locale, detectSystemLocale, resolveLocale, setLocale, t } from '../shared/i18n.ts';
 import { type AppConfig, type AudioStatus, DEFAULT_CONFIG, clampConfig } from '../shared/types.ts';
 
 type SegmentedKey =
@@ -10,7 +11,8 @@ type SegmentedKey =
   | 'showHud'
   | 'silenceBehavior'
   | 'layerMode'
-  | 'stageTheme';
+  | 'stageTheme'
+  | 'language';
 
 const SLIDER_DEBOUNCE_MS = 50;
 
@@ -58,6 +60,8 @@ let debounceTimer: number | null = null;
 let isSending = false;
 let needsResend = false;
 let hasLocalEdit = false;
+let systemLocale: Locale = 'en';
+let lastAudioStatus: AudioStatus = { state: 'no_device', deviceName: null, detail: null };
 
 function setSliderFill(slider: HTMLInputElement, value: number, min: number, max: number): void {
   const pct = max > min ? ((value - min) / (max - min)) * 100 : 0;
@@ -69,11 +73,15 @@ function formatSensitivity(value: number): string {
 }
 
 function renderConfig(cfg: AppConfig): void {
+  if (setLocale(resolveLocale(cfg.language, systemLocale))) {
+    renderAudioStatus(lastAudioStatus);
+  }
+
   appIconStatus.dataset.state = cfg.paused ? 'paused' : 'live';
-  appIconStatus.title = cfg.paused ? 'Murmur — Paused' : 'Murmur — Live';
+  appIconStatus.title = t(cfg.paused ? 'app.paused' : 'app.live');
 
   pauseToggle.setAttribute('aria-pressed', String(cfg.paused));
-  pauseLabel.textContent = cfg.paused ? 'Resume' : 'Pause';
+  pauseLabel.textContent = t(cfg.paused ? 'common.resume' : 'common.pause');
   pauseIcon.innerHTML = cfg.paused ? PLAY_ICON_PATH : PAUSE_ICON_PATHS;
 
   const tintDisabled = cfg.visualMode === 'luminous';
@@ -104,7 +112,7 @@ function renderConfig(cfg: AppConfig): void {
   opacityValue.textContent = `${Math.round(cfg.opacity * 100)}%`;
   setSliderFill(opacitySlider, cfg.opacity, 0.2, 1.0);
 
-  flockLabel.textContent = cfg.dynamicFlockSize ? 'Max Flock Size' : 'Flock Size';
+  flockLabel.textContent = t(cfg.dynamicFlockSize ? 'settings.maxFlockSize' : 'settings.flockSize');
   flockSlider.value = String(cfg.flockSize);
   flockValue.textContent = cfg.flockSize.toLocaleString('en-US');
   setSliderFill(flockSlider, cfg.flockSize, 300, 12000);
@@ -118,28 +126,34 @@ function renderConfig(cfg: AppConfig): void {
   setSliderFill(sensitivitySlider, cfg.sensitivity, 0.3, 2.5);
 }
 
+/** Translates the one status detail Rust produces in prose; OS error text stays as-is. */
+function localizeDetail(detail: string | null): string | null {
+  return detail === 'Switching audio device' ? t('status.switchingDevice') : detail;
+}
+
 function renderAudioStatus(status: AudioStatus): void {
+  lastAudioStatus = status;
   const deviceName = status.deviceName?.trim() || null;
-  const detail = status.detail?.trim() || null;
+  const detail = localizeDetail(status.detail?.trim() || null);
 
   statusBadge.dataset.state = status.state;
 
   let text: string;
   switch (status.state) {
     case 'listening':
-      text = deviceName ? `Listening (${deviceName})` : 'Listening';
+      text = deviceName ? t('status.listeningDevice', { device: deviceName }) : t('status.listening');
       break;
     case 'silent':
-      text = deviceName ? `Silent / No Signal (${deviceName})` : 'Silent / No Signal';
+      text = deviceName ? t('status.silentDevice', { device: deviceName }) : t('status.silent');
       break;
     case 'no_device':
-      text = 'No Audio Device';
+      text = t('status.noDevice');
       break;
     case 'error':
-      text = 'Capture Error';
+      text = t('status.error');
       break;
     default:
-      text = 'No Audio Device';
+      text = t('status.noDevice');
       break;
   }
 
@@ -262,6 +276,7 @@ sensitivitySlider.addEventListener('change', () => {
 });
 
 async function init(): Promise<void> {
+  systemLocale = await detectSystemLocale();
   renderConfig(currentConfig);
   renderAudioStatus({ state: 'no_device', deviceName: null, detail: null });
 

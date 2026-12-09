@@ -1,5 +1,6 @@
 import type { AudioFrame } from '../shared/types.ts';
 import type { FlockDiagnostics, MoodLabel } from './sim/flock.ts';
+import { t } from '../shared/i18n.ts';
 
 const HUD_UPDATE_INTERVAL_MS = 66; // ~15 Hz DOM updates
 
@@ -19,6 +20,22 @@ const MOOD_COLORS: Record<MoodLabel, string> = {
 function pct(v: number): string {
   const clamped = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0;
   return `${Math.round(clamped * 100)}%`;
+}
+
+const HUD_MIN_BOTTOM_PX = 62;
+const HUD_TASKBAR_GAP_PX = 14;
+const HUD_RESERVE_GAP_PX = 12;
+
+/**
+ * CSS `bottom` for the HUD. The overlay spans the full monitor (including behind
+ * the taskbar), so the HUD clears the taskbar with a 62px minimum, and also
+ * clears any reserved bottom area (the Stage bar) with a small gap.
+ */
+export function hudBottomPx(taskbarHeightPx: number, bottomReservePx = 0): number {
+  const taskbar = Number.isFinite(taskbarHeightPx) && taskbarHeightPx > 0 ? taskbarHeightPx : 0;
+  const reserve = Number.isFinite(bottomReservePx) && bottomReservePx > 0 ? bottomReservePx : 0;
+  const base = Math.max(HUD_MIN_BOTTOM_PX, taskbar + HUD_TASKBAR_GAP_PX);
+  return reserve > 0 ? Math.max(base, reserve + HUD_RESERVE_GAP_PX) : base;
 }
 
 export class OverlayHud {
@@ -41,6 +58,7 @@ export class OverlayHud {
 
   private visible = false;
   private lastUpdateMs = 0;
+  private bottomReservePx = 0;
 
   constructor() {
     this.root = document.getElementById('hud');
@@ -64,13 +82,25 @@ export class OverlayHud {
     window.addEventListener('resize', () => this.updatePosition());
   }
 
+  /**
+   * Reserves `px` at the bottom of the viewport that the HUD must stay above
+   * (Stage control bar). Pass 0 to release it.
+   */
+  public setBottomReserve(px: number): void {
+    if (this.bottomReservePx === px) return;
+    this.bottomReservePx = px;
+    this.updatePosition();
+  }
+
   private updatePosition(): void {
     if (!this.root) return;
-    // Overlay spans the full monitor height (including behind the taskbar),
-    // so offset above the taskbar dynamically with a minimum 62px clearance.
-    const taskbarHeight = Math.max(0, (window.screen?.height ?? 0) - (window.screen?.availHeight ?? 0));
-    const bottomPx = Math.max(62, taskbarHeight + 14);
-    this.root.style.bottom = `${bottomPx}px`;
+    const taskbarHeight = (window.screen?.height ?? 0) - (window.screen?.availHeight ?? 0);
+    this.root.style.bottom = `${hudBottomPx(taskbarHeight, this.bottomReservePx)}px`;
+  }
+
+  /** Forces the next update() to redraw (e.g. after the UI language changes). */
+  public refresh(): void {
+    this.lastUpdateMs = 0;
   }
 
   public setVisible(show: boolean): void {
@@ -92,7 +122,7 @@ export class OverlayHud {
     this.root.style.opacity = String(Math.min(1, Math.max(0, visibilityAlpha)).toFixed(2));
 
     if (this.moodEl) {
-      this.moodEl.textContent = diag.moodLabel;
+      this.moodEl.textContent = t(`mood.${diag.moodLabel}`);
     }
     if (this.moodDot) {
       const color = MOOD_COLORS[diag.moodLabel] ?? '#60a5fa';
@@ -100,7 +130,7 @@ export class OverlayHud {
       this.moodDot.style.boxShadow = `0 0 8px ${color}`;
     }
     if (this.formationEl) {
-      this.formationEl.textContent = diag.formation;
+      this.formationEl.textContent = t(`formation.${diag.formation}`);
     }
     if (this.flockEl) {
       const active = diag.activeCount.toLocaleString('en-US');
@@ -112,7 +142,7 @@ export class OverlayHud {
         this.bpmEl.textContent = `${Math.round(diag.bpm)} BPM`;
         this.bpmEl.className = 'hud-val';
       } else {
-        this.bpmEl.textContent = '-- BPM';
+        this.bpmEl.textContent = t('hud.bpmEmpty');
         this.bpmEl.className = 'hud-label';
       }
     }

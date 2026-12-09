@@ -1,3 +1,5 @@
+import { type LanguageSetting, isLanguageSetting } from './i18n.ts';
+
 export interface AudioFrame {
   bass: number;           // 0..1 normalized (30–250 Hz)
   mid: number;            // 0..1 normalized (250–2000 Hz)
@@ -44,6 +46,7 @@ export interface AppConfig {
   showHud: boolean;                   // show compact live mood/movement HUD panel above taskbar
   sensitivity: number;                // 0.3..2.5
   silenceBehavior: 'fade' | 'glide';
+  language: LanguageSetting;          // 'auto' follows the Windows display language
 }
 
 export const DEFAULT_CONFIG: AppConfig = {
@@ -60,6 +63,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   showHud: false,
   sensitivity: 1.0,
   silenceBehavior: 'fade',
+  language: 'auto',
 };
 
 function clampLayerMode(value: unknown): LayerModeSetting {
@@ -117,5 +121,6 @@ export function clampConfig(cfg: Partial<AppConfig>): AppConfig {
     showHud: typeof cfg.showHud === 'boolean' ? cfg.showHud : DEFAULT_CONFIG.showHud,
     sensitivity,
     silenceBehavior: cfg.silenceBehavior === 'glide' ? 'glide' : 'fade',
+    language: isLanguageSetting(cfg.language) ? cfg.language : DEFAULT_CONFIG.language,
   };
 }

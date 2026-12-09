@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod config;
+pub mod i18n;
 pub mod tray;
 pub mod window;
 
@@ -23,6 +24,31 @@ struct CursorPayload {
 }
 
 pub struct OcclusionState(pub Arc<AtomicBool>);
+
+/// The Windows display language mapped to a supported UI locale, detected once at startup.
+pub struct SystemLocale(pub i18n::Locale);
+
+pub(crate) fn effective_locale(app: &AppHandle, cfg: &AppConfig) -> i18n::Locale {
+    let system = app
+        .try_state::<SystemLocale>()
+        .map(|s| s.0)
+        .unwrap_or(i18n::Locale::En);
+    i18n::resolve(cfg.language, system)
+}
+
+/// Applies the current locale to native UI owned by Rust: tray menu, tray tooltip and window titles.
+fn sync_native_locale(app: &AppHandle, cfg: &AppConfig) {
+    let locale = effective_locale(app, cfg);
+    if let Some(tray_state) = app.try_state::<tray::TrayMenuState>() {
+        tray_state.sync_labels(app, cfg, locale);
+    }
+    if let Some(settings) = app.get_webview_window("settings") {
+        let _ = settings.set_title(&i18n::t(locale, "window.settingsTitle"));
+    }
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.set_title(&i18n::t(locale, "window.overlayTitle"));
+    }
+}
 
 /// The most recent non-Stage overlay layer (`Desktop` or `Topmost`), restored on exiting Stage
 /// and written to disk in place of `Stage`.
@@ -94,9 +120,7 @@ pub(crate) fn apply_config_update(app: &AppHandle, mut next: AppConfig) -> Resul
         }
     }
 
-    if let Some(tray_state) = app.try_state::<tray::TrayMenuState>() {
-        tray_state.sync_labels(&next);
-    }
+    sync_native_locale(app, &next);
 
     let _ = app.emit("config-changed", &next);
     Ok(next)
@@ -108,6 +132,11 @@ fn get_config(state: State<'_, Mutex<AppConfig>>) -> AppConfig {
         .lock()
         .map(|guard| guard.clone())
         .unwrap_or_else(|_| AppConfig::default())
+}
+
+#[tauri::command]
+fn get_system_locale(state: State<'_, SystemLocale>) -> i18n::Locale {
+    state.0
 }
 
 #[tauri::command]
@@ -311,6 +340,9 @@ pub fn run() {
             let initial_config = AppConfig::load();
             let initial_layer = layer_setting_to_mode(initial_config.layer_mode);
             app.manage(Mutex::new(initial_config.clone()));
+            let system_locale = i18n::system_locale();
+            app.manage(SystemLocale(system_locale));
+            let initial_locale = i18n::resolve(initial_config.language, system_locale);
             app.manage(LastOverlayLayer(Mutex::new(initial_config.layer_mode)));
 
             let occlusion_flag = Arc::new(AtomicBool::new(false));
@@ -330,7 +362,8 @@ pub fn run() {
             let overlay_hwnd = 0isize;
 
             tray::attach_settings_window_events(app.handle());
-            tray::setup_tray(app.handle(), &initial_config)?;
+            tray::setup_tray(app.handle(), &initial_config, initial_locale)?;
+            sync_native_locale(app.handle(), &initial_config);
 
             start_occlusion_poll_thread(
                 app.handle().clone(),
@@ -343,6 +376,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
+            get_system_locale,
             update_config,
             get_audio_status,
             set_stage_theme,

@@ -4,6 +4,7 @@ import { type AppConfig, type AudioFrame, type CursorState, DEFAULT_CONFIG, clam
 import { FlockSimulation } from './sim/flock.ts';
 import { MAX_BIRDS, MurmurationRenderer } from './render/renderer.ts';
 import { OverlayHud } from './hud.ts';
+import { type Locale, detectSystemLocale, resolveLocale, setLocale } from '../shared/i18n.ts';
 import { StageControls } from './stageControls.ts';
 import { StaticFrameGate } from './staticFrameGate.ts';
 
@@ -73,6 +74,7 @@ const stageControls = new StageControls({
 });
 
 let config: AppConfig = { ...DEFAULT_CONFIG };
+let systemLocale: Locale = 'en';
 let isOccluded = false;
 let currentAudio: AudioFrame = makeSilentAudio();
 let lastFrameTime = performance.now();
@@ -166,12 +168,16 @@ function applyCursorNdc(nx: number, ny: number, active: boolean): void {
 
 function applyConfig(next: AppConfig): void {
   config = clampConfig(next);
+  if (setLocale(resolveLocale(config.language, systemLocale))) {
+    hud.refresh();
+  }
   sim.setCount(config.flockSize, config.dynamicFlockSize);
   if (!config.cursorInteract) {
     sim.setCursor(0, 0, false);
   }
   renderer.updateConfig(config);
   stageControls.updateConfig(config);
+  hud.setBottomReserve(stageControls.reservedBottomPx());
   staticFrameGate.markDirty();
   if (canRun()) {
     hud.setVisible(config.showHud);
@@ -278,6 +284,7 @@ function tick(now: number): void {
 
 window.addEventListener('resize', () => {
   renderer.resize(window.innerWidth, window.innerHeight);
+  hud.setBottomReserve(stageControls.reservedBottomPx());
   staticFrameGate.markDirty();
   if (isStageMode() && telemetry.isHalted && staticFrameGate.consume()) {
     renderer.renderStaticStage(sim, currentAudio);
@@ -309,6 +316,7 @@ window.addEventListener('beforeunload', () => {
 });
 
 async function init(): Promise<void> {
+  systemLocale = await detectSystemLocale();
   try {
     const initial = await invoke<AppConfig>('get_config');
     applyConfig(initial);

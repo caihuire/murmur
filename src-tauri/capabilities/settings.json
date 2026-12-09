@@ -8,6 +8,7 @@
     "core:event:default",
     "core:window:default",
     "allow-get-config",
+    "allow-get-system-locale",
     "allow-update-config",
     "allow-get-audio-status"
   ]

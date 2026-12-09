@@ -23,6 +23,15 @@
         --status-amber: #fbbf24;
         --status-red: #f87171;
         --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+        --font-ui: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+      }
+
+      :root:lang(zh-Hant) {
+        --font-ui: "Segoe UI Variable", "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", system-ui, sans-serif;
+      }
+
+      :root:lang(zh-Hans) {
+        --font-ui: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
       }
 
       *,
@@ -39,7 +48,7 @@
         height: 100%;
         overflow: hidden;
         background: transparent;
-        font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+        font-family: var(--font-ui);
         font-size: 12px;
         line-height: 1.3;
         color: var(--text-primary);
@@ -430,17 +439,26 @@
         outline: 2px solid rgba(96, 165, 250, 0.75);
         outline-offset: 1px;
       }
+
+      /* Language names render in their own script regardless of the UI language. */
+      .seg-btn:lang(zh-Hant) {
+        font-family: "Segoe UI Variable", "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", system-ui, sans-serif;
+      }
+
+      .seg-btn:lang(zh-Hans) {
+        font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+      }
     </style>
   </head>
   <body>
-    <main class="popover" aria-label="Murmur Settings">
+    <main class="popover" aria-label="Murmur Settings" data-i18n-aria-label="window.settingsTitle">
       <header class="header">
         <div class="title-wrap">
           <span id="app-icon-status" class="app-icon-wrap" data-state="live" title="Murmur — Live">
             <img class="app-icon" src="./src-tauri/icons/64x64.png" alt="" aria-hidden="true" />
             <span class="app-status-pip" aria-hidden="true"></span>
           </span>
-          <h1 class="title">Murmur</h1>
+          <h1 class="title" data-i18n="app.name">Murmur</h1>
         </div>
         <button id="pause-toggle" type="button" class="pause-btn" aria-pressed="false">
           <svg id="pause-icon" viewBox="0 0 16 16" aria-hidden="true">
@@ -463,24 +481,24 @@
 
       <section class="controls">
         <div class="inline-row">
-          <span class="control-label">Visual Mode</span>
-          <div class="segmented" role="group" aria-label="Visual Mode">
-            <button type="button" class="seg-btn" data-config-key="visualMode" data-value="starlings" aria-pressed="true">
+          <span class="control-label" data-i18n="settings.visualMode">Visual Mode</span>
+          <div class="segmented" role="group" aria-label="Visual Mode" data-i18n-aria-label="settings.visualMode">
+            <button type="button" class="seg-btn" data-config-key="visualMode" data-value="starlings" aria-pressed="true" data-i18n="visual.starlings">
               Starlings
             </button>
-            <button type="button" class="seg-btn" data-config-key="visualMode" data-value="luminous" aria-pressed="false">
+            <button type="button" class="seg-btn" data-config-key="visualMode" data-value="luminous" aria-pressed="false" data-i18n="visual.luminous">
               Luminous
             </button>
           </div>
         </div>
 
         <div id="starling-tint-row" class="inline-row">
-          <span class="control-label">Starling Tint</span>
-          <div class="segmented" role="group" aria-label="Starling Tint">
-            <button type="button" class="seg-btn" data-config-key="starlingTint" data-value="dark" aria-pressed="true">
+          <span class="control-label" data-i18n="settings.starlingTint">Starling Tint</span>
+          <div class="segmented" role="group" aria-label="Starling Tint" data-i18n-aria-label="settings.starlingTint">
+            <button type="button" class="seg-btn" data-config-key="starlingTint" data-value="dark" aria-pressed="true" data-i18n="tint.dark">
               Dark
             </button>
-            <button type="button" class="seg-btn" data-config-key="starlingTint" data-value="light" aria-pressed="false">
+            <button type="button" class="seg-btn" data-config-key="starlingTint" data-value="light" aria-pressed="false" data-i18n="tint.light">
               Light
             </button>
           </div>
@@ -488,7 +506,7 @@
 
         <label class="slider-row" for="opacity-slider">
           <span class="slider-head">
-            <span class="control-label">Opacity</span>
+            <span class="control-label" data-i18n="settings.opacity">Opacity</span>
             <span id="opacity-value" class="slider-value">92%</span>
           </span>
           <input id="opacity-slider" type="range" min="0.2" max="1" step="0.01" value="0.92" />
@@ -504,19 +522,19 @@
 
         <label class="slider-row" for="bird-scale-slider">
           <span class="slider-head">
-            <span class="control-label">Bird Size</span>
+            <span class="control-label" data-i18n="settings.birdSize">Bird Size</span>
             <span id="bird-scale-value" class="slider-value">0.42×</span>
           </span>
           <input id="bird-scale-slider" type="range" min="0.25" max="1.2" step="0.01" value="0.42" />
         </label>
 
         <div class="inline-row">
-          <span class="control-label">Flock Sizing</span>
-          <div class="segmented" role="group" aria-label="Flock Sizing">
-            <button type="button" class="seg-btn" data-config-key="dynamicFlockSize" data-value="true" aria-pressed="true">
+          <span class="control-label" data-i18n="settings.flockSizing">Flock Sizing</span>
+          <div class="segmented" role="group" aria-label="Flock Sizing" data-i18n-aria-label="settings.flockSizing">
+            <button type="button" class="seg-btn" data-config-key="dynamicFlockSize" data-value="true" aria-pressed="true" data-i18n="flockSizing.mood">
               Mood
             </button>
-            <button type="button" class="seg-btn" data-config-key="dynamicFlockSize" data-value="false" aria-pressed="false">
+            <button type="button" class="seg-btn" data-config-key="dynamicFlockSize" data-value="false" aria-pressed="false" data-i18n="flockSizing.fixed">
               Fixed
             </button>
           </div>
@@ -524,77 +542,95 @@
 
         <label class="slider-row" for="sensitivity-slider">
           <span class="slider-head">
-            <span class="control-label">Music Sensitivity</span>
+            <span class="control-label" data-i18n="settings.sensitivity">Music Sensitivity</span>
             <span id="sensitivity-value" class="slider-value">1.0×</span>
           </span>
           <input id="sensitivity-slider" type="range" min="0.3" max="2.5" step="0.05" value="1" />
         </label>
 
         <div class="stack-row">
-          <span class="control-label">On Silence</span>
-          <div class="segmented" role="group" aria-label="On Silence">
-            <button type="button" class="seg-btn" data-config-key="silenceBehavior" data-value="fade" aria-pressed="true">
+          <span class="control-label" data-i18n="settings.onSilence">On Silence</span>
+          <div class="segmented" role="group" aria-label="On Silence" data-i18n-aria-label="settings.onSilence">
+            <button type="button" class="seg-btn" data-config-key="silenceBehavior" data-value="fade" aria-pressed="true" data-i18n="silence.fade">
               Fade out after 8s
             </button>
-            <button type="button" class="seg-btn" data-config-key="silenceBehavior" data-value="glide" aria-pressed="false">
+            <button type="button" class="seg-btn" data-config-key="silenceBehavior" data-value="glide" aria-pressed="false" data-i18n="silence.glide">
               Calm ambient glide
             </button>
           </div>
         </div>
 
         <div class="stack-row">
-          <span class="control-label">Layer Mode</span>
-          <div class="segmented cols-3" role="group" aria-label="Layer Mode">
-            <button type="button" class="seg-btn" data-config-key="layerMode" data-value="desktop" aria-pressed="true">
+          <span class="control-label" data-i18n="settings.layerMode">Layer Mode</span>
+          <div class="segmented cols-3" role="group" aria-label="Layer Mode" data-i18n-aria-label="settings.layerMode">
+            <button type="button" class="seg-btn" data-config-key="layerMode" data-value="desktop" aria-pressed="true" data-i18n="layer.desktop">
               Desktop
             </button>
-            <button type="button" class="seg-btn" data-config-key="layerMode" data-value="topmost" aria-pressed="false">
+            <button type="button" class="seg-btn" data-config-key="layerMode" data-value="topmost" aria-pressed="false" data-i18n="layer.topmost">
               Topmost
             </button>
-            <button type="button" class="seg-btn" data-config-key="layerMode" data-value="stage" aria-pressed="false">
+            <button type="button" class="seg-btn" data-config-key="layerMode" data-value="stage" aria-pressed="false" data-i18n="layer.stage">
               Stage
             </button>
           </div>
         </div>
 
         <div id="stage-theme-row" class="stack-row is-disabled">
-          <span class="control-label">Stage Theme</span>
-          <div class="segmented cols-4" role="group" aria-label="Stage Theme">
-            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="dusk-marsh" aria-pressed="true" disabled title="Dusk Marsh">
+          <span class="control-label" data-i18n="settings.stageTheme">Stage Theme</span>
+          <div class="segmented cols-4" role="group" aria-label="Stage Theme" data-i18n-aria-label="settings.stageTheme">
+            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="dusk-marsh" aria-pressed="true" disabled title="Dusk Marsh" data-i18n="theme.short.dusk-marsh" data-i18n-title="theme.dusk-marsh">
               Dusk
             </button>
-            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="twilight-lake" aria-pressed="false" disabled title="Twilight Lake">
+            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="twilight-lake" aria-pressed="false" disabled title="Twilight Lake" data-i18n="theme.short.twilight-lake" data-i18n-title="theme.twilight-lake">
               Twilight
             </button>
-            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="golden-estuary" aria-pressed="false" disabled title="Golden Estuary">
+            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="golden-estuary" aria-pressed="false" disabled title="Golden Estuary" data-i18n="theme.short.golden-estuary" data-i18n-title="theme.golden-estuary">
               Golden
             </button>
-            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="random" aria-pressed="false" disabled title="Random (re-roll with the Stage bar or key 4)">
+            <button type="button" class="seg-btn" data-config-key="stageTheme" data-value="random" aria-pressed="false" disabled title="Random (re-roll with the Stage bar or key 4)" data-i18n="theme.random" data-i18n-title="theme.randomSettingsHint">
               Random
             </button>
           </div>
         </div>
 
         <div class="inline-row">
-          <span class="control-label">Cursor React</span>
-          <div class="segmented" role="group" aria-label="Cursor React">
-            <button type="button" class="seg-btn" data-config-key="cursorInteract" data-value="true" aria-pressed="true">
+          <span class="control-label" data-i18n="settings.cursorReact">Cursor React</span>
+          <div class="segmented" role="group" aria-label="Cursor React" data-i18n-aria-label="settings.cursorReact">
+            <button type="button" class="seg-btn" data-config-key="cursorInteract" data-value="true" aria-pressed="true" data-i18n="common.on">
               On
             </button>
-            <button type="button" class="seg-btn" data-config-key="cursorInteract" data-value="false" aria-pressed="false">
+            <button type="button" class="seg-btn" data-config-key="cursorInteract" data-value="false" aria-pressed="false" data-i18n="common.off">
               Off
             </button>
           </div>
         </div>
 
         <div class="inline-row">
-          <span class="control-label">On-Screen HUD</span>
-          <div class="segmented" role="group" aria-label="On-Screen HUD">
-            <button type="button" class="seg-btn" data-config-key="showHud" data-value="false" aria-pressed="true">
+          <span class="control-label" data-i18n="settings.hud">On-Screen HUD</span>
+          <div class="segmented" role="group" aria-label="On-Screen HUD" data-i18n-aria-label="settings.hud">
+            <button type="button" class="seg-btn" data-config-key="showHud" data-value="false" aria-pressed="true" data-i18n="common.off">
               Off
             </button>
-            <button type="button" class="seg-btn" data-config-key="showHud" data-value="true" aria-pressed="false">
+            <button type="button" class="seg-btn" data-config-key="showHud" data-value="true" aria-pressed="false" data-i18n="common.on">
               On
+            </button>
+          </div>
+        </div>
+
+        <div class="stack-row">
+          <span class="control-label" data-i18n="settings.language">Language</span>
+          <div class="segmented cols-4" role="group" aria-label="Language" data-i18n-aria-label="settings.language">
+            <button type="button" class="seg-btn" data-config-key="language" data-value="auto" aria-pressed="true" data-i18n="language.auto">
+              Auto
+            </button>
+            <button type="button" class="seg-btn" data-config-key="language" data-value="en" aria-pressed="false" lang="en">
+              English
+            </button>
+            <button type="button" class="seg-btn" data-config-key="language" data-value="zh-TW" aria-pressed="false" lang="zh-Hant-TW">
+              繁體中文
+            </button>
+            <button type="button" class="seg-btn" data-config-key="language" data-value="zh-CN" aria-pressed="false" lang="zh-Hans-CN">
+              简体中文
             </button>
           </div>
         </div>

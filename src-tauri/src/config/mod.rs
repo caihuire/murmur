@@ -41,6 +41,19 @@ pub enum SilenceBehavior {
     Glide,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LanguageSetting {
+    /// Follow the Windows display language.
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "en")]
+    En,
+    #[serde(rename = "zh-TW")]
+    ZhTw,
+    #[serde(rename = "zh-CN")]
+    ZhCn,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppConfig {
@@ -57,6 +70,7 @@ pub struct AppConfig {
     pub show_hud: bool,
     pub sensitivity: f32,
     pub silence_behavior: SilenceBehavior,
+    pub language: LanguageSetting,
 }
 
 impl Default for AppConfig {
@@ -75,6 +89,7 @@ impl Default for AppConfig {
             show_hud: false,
             sensitivity: 1.0,
             silence_behavior: SilenceBehavior::Fade,
+            language: LanguageSetting::Auto,
         }
     }
 }
@@ -197,6 +212,23 @@ mod tests {
         assert!(!cfg.show_hud);
         assert!((cfg.sensitivity - 1.0).abs() < 1e-6);
         assert_eq!(cfg.silence_behavior, SilenceBehavior::Fade);
+        assert_eq!(cfg.language, LanguageSetting::Auto);
+    }
+
+    #[test]
+    fn language_setting_round_trips_and_defaults_when_missing() {
+        let cfg = AppConfig {
+            language: LanguageSetting::ZhTw,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains("\"language\":\"zh-TW\""), "json: {json}");
+        let back: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.language, LanguageSetting::ZhTw);
+
+        let legacy: AppConfig = serde_json::from_str("{\"paused\":true}").unwrap();
+        assert_eq!(legacy.language, LanguageSetting::Auto);
+        assert!(legacy.paused);
     }
 
     #[test]
@@ -292,6 +324,7 @@ mod tests {
             show_hud: true,
             sensitivity: 1.75,
             silence_behavior: SilenceBehavior::Glide,
+            language: LanguageSetting::ZhCn,
         };
         save_to(&path, &cfg).expect("save_to should succeed");
         let loaded = load_from(&path);
@@ -345,10 +378,12 @@ mod tests {
             show_hud: true,
             sensitivity: 2.5,
             silence_behavior: SilenceBehavior::Glide,
+            language: LanguageSetting::ZhTw,
         };
         let val = serde_json::to_value(&full).unwrap();
         let obj = val.as_object().unwrap();
-        assert_eq!(obj.len(), 13);
+        assert_eq!(obj.len(), 14);
+        assert_eq!(obj.get("language").unwrap(), "zh-TW");
         assert_eq!(obj.get("stageTheme").unwrap(), "dusk-marsh");
         assert_eq!(obj.get("paused").unwrap(), true);
         assert_eq!(obj.get("visualMode").unwrap(), "luminous");

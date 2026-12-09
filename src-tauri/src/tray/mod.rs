@@ -1,5 +1,6 @@
 use crate::apply_config_update;
 use crate::config::{AppConfig, LayerSetting, VisualMode};
+use crate::i18n::{t, Locale};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{
@@ -10,7 +11,7 @@ use tauri::{
 };
 
 const POPOVER_LOGICAL_WIDTH: f64 = 320.0;
-const POPOVER_LOGICAL_HEIGHT: f64 = 635.0;
+const POPOVER_LOGICAL_HEIGHT: f64 = 689.0;
 const POPOVER_LOGICAL_MARGIN: f64 = 10.0;
 const BLUR_DISMISS_SUPPRESS_MS: u64 = 300;
 
@@ -21,21 +22,30 @@ pub const MENU_ID_TOGGLE_STAGE: &str = "toggle_stage";
 pub const MENU_ID_SETTINGS: &str = "settings";
 pub const MENU_ID_QUIT: &str = "quit";
 
+pub const TRAY_ID: &str = "main";
+
 pub struct TrayMenuState {
     pause_resume: MenuItem<Wry>,
     toggle_mode: MenuItem<Wry>,
     toggle_layer: MenuItem<Wry>,
     toggle_stage: MenuItem<Wry>,
+    settings: MenuItem<Wry>,
+    quit: MenuItem<Wry>,
 }
 
 impl TrayMenuState {
-    pub fn sync_labels(&self, cfg: &AppConfig) {
-        let _ = self.pause_resume.set_text(pause_resume_label(cfg.paused));
+    pub fn sync_labels(&self, app: &AppHandle, cfg: &AppConfig, locale: Locale) {
+        let _ = self.pause_resume.set_text(t(locale, pause_resume_label(cfg.paused)));
         let _ = self
             .toggle_mode
-            .set_text(visual_mode_label(cfg.visual_mode));
-        let _ = self.toggle_layer.set_text(layer_mode_label(cfg.layer_mode));
-        let _ = self.toggle_stage.set_text(stage_toggle_label(cfg.layer_mode));
+            .set_text(t(locale, visual_mode_label(cfg.visual_mode)));
+        let _ = self.toggle_layer.set_text(t(locale, layer_mode_label(cfg.layer_mode)));
+        let _ = self.toggle_stage.set_text(t(locale, stage_toggle_label(cfg.layer_mode)));
+        let _ = self.settings.set_text(t(locale, "tray.settings"));
+        let _ = self.quit.set_text(t(locale, "tray.quit"));
+        if let Some(tray) = app.tray_by_id(TRAY_ID) {
+            let _ = tray.set_tooltip(Some(t(locale, "app.name")));
+        }
     }
 }
 
@@ -52,34 +62,36 @@ pub struct WorkRect {
     pub height: i32,
 }
 
+// Label functions return locale keys (see src/locales/*.json); translate with `t`.
+
 pub fn pause_resume_label(paused: bool) -> &'static str {
     if paused {
-        "Resume"
+        "common.resume"
     } else {
-        "Pause"
+        "common.pause"
     }
 }
 
 pub fn visual_mode_label(mode: VisualMode) -> &'static str {
     match mode {
-        VisualMode::Starlings => "Mode: Starlings",
-        VisualMode::Luminous => "Mode: Luminous",
+        VisualMode::Starlings => "tray.mode.starlings",
+        VisualMode::Luminous => "tray.mode.luminous",
     }
 }
 
 pub fn layer_mode_label(layer: LayerSetting) -> &'static str {
     match layer {
-        LayerSetting::Desktop => "Layer: Desktop-level",
-        LayerSetting::Topmost => "Layer: Always on Top",
-        LayerSetting::Stage => "Layer: Stage (Full-Screen)",
+        LayerSetting::Desktop => "tray.layer.desktop",
+        LayerSetting::Topmost => "tray.layer.topmost",
+        LayerSetting::Stage => "tray.layer.stage",
     }
 }
 
 pub fn stage_toggle_label(layer: LayerSetting) -> &'static str {
     if layer == LayerSetting::Stage {
-        "Exit Full-Screen Stage"
+        "tray.exitStage"
     } else {
-        "Enter Full-Screen Stage"
+        "tray.enterStage"
     }
 }
 
@@ -273,40 +285,46 @@ fn toggle_config_field(app: &AppHandle, mutator: impl FnOnce(&mut AppConfig)) {
     let _ = apply_config_update(app, next);
 }
 
-pub fn setup_tray(app: &AppHandle, initial_config: &AppConfig) -> tauri::Result<()> {
+pub fn setup_tray(
+    app: &AppHandle,
+    initial_config: &AppConfig,
+    locale: Locale,
+) -> tauri::Result<()> {
     app.manage(PopoverBlurState::default());
 
     let pause_item = MenuItem::with_id(
         app,
         MENU_ID_PAUSE_RESUME,
-        pause_resume_label(initial_config.paused),
+        t(locale, pause_resume_label(initial_config.paused)),
         true,
         None::<&str>,
     )?;
     let mode_item = MenuItem::with_id(
         app,
         MENU_ID_TOGGLE_MODE,
-        visual_mode_label(initial_config.visual_mode),
+        t(locale, visual_mode_label(initial_config.visual_mode)),
         true,
         None::<&str>,
     )?;
     let layer_item = MenuItem::with_id(
         app,
         MENU_ID_TOGGLE_LAYER,
-        layer_mode_label(initial_config.layer_mode),
+        t(locale, layer_mode_label(initial_config.layer_mode)),
         true,
         None::<&str>,
     )?;
     let stage_item = MenuItem::with_id(
         app,
         MENU_ID_TOGGLE_STAGE,
-        stage_toggle_label(initial_config.layer_mode),
+        t(locale, stage_toggle_label(initial_config.layer_mode)),
         true,
         None::<&str>,
     )?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let settings_item = MenuItem::with_id(app, MENU_ID_SETTINGS, "Settings…", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, MENU_ID_QUIT, "Quit", true, None::<&str>)?;
+    let settings_item =
+        MenuItem::with_id(app, MENU_ID_SETTINGS, t(locale, "tray.settings"), true, None::<&str>)?;
+    let quit_item =
+        MenuItem::with_id(app, MENU_ID_QUIT, t(locale, "tray.quit"), true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
@@ -326,16 +344,18 @@ pub fn setup_tray(app: &AppHandle, initial_config: &AppConfig) -> tauri::Result<
         toggle_mode: mode_item,
         toggle_layer: layer_item,
         toggle_stage: stage_item,
+        settings: settings_item,
+        quit: quit_item,
     });
 
     let tray_icon =
         Image::from_bytes(include_bytes!("../../icons/icon.png")).expect("load tray icon");
 
-    TrayIconBuilder::new()
+    TrayIconBuilder::with_id(TRAY_ID)
         .icon(tray_icon)
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip("Murmur")
+        .tooltip(t(locale, "app.name"))
         .on_menu_event(|app, event| match event.id.as_ref() {
             MENU_ID_PAUSE_RESUME => {
                 toggle_config_field(app, |cfg| cfg.paused = !cfg.paused);
@@ -401,39 +421,21 @@ mod tests {
 
     #[test]
     fn tray_labels_reflect_config() {
-        assert_eq!(pause_resume_label(false), "Pause");
-        assert_eq!(pause_resume_label(true), "Resume");
+        assert_eq!(pause_resume_label(false), "common.pause");
+        assert_eq!(pause_resume_label(true), "common.resume");
+        assert_eq!(visual_mode_label(VisualMode::Starlings), "tray.mode.starlings");
+        assert_eq!(visual_mode_label(VisualMode::Luminous), "tray.mode.luminous");
+        assert_eq!(layer_mode_label(LayerSetting::Desktop), "tray.layer.desktop");
+        assert_eq!(layer_mode_label(LayerSetting::Topmost), "tray.layer.topmost");
+        assert_eq!(layer_mode_label(LayerSetting::Stage), "tray.layer.stage");
+        assert_eq!(stage_toggle_label(LayerSetting::Desktop), "tray.enterStage");
+        assert_eq!(stage_toggle_label(LayerSetting::Topmost), "tray.enterStage");
+        assert_eq!(stage_toggle_label(LayerSetting::Stage), "tray.exitStage");
 
-        assert_eq!(
-            visual_mode_label(VisualMode::Starlings),
-            "Mode: Starlings"
-        );
-        assert_eq!(visual_mode_label(VisualMode::Luminous), "Mode: Luminous");
-
-        assert_eq!(
-            layer_mode_label(LayerSetting::Desktop),
-            "Layer: Desktop-level"
-        );
-        assert_eq!(
-            layer_mode_label(LayerSetting::Topmost),
-            "Layer: Always on Top"
-        );
-        assert_eq!(
-            layer_mode_label(LayerSetting::Stage),
-            "Layer: Stage (Full-Screen)"
-        );
-        assert_eq!(
-            stage_toggle_label(LayerSetting::Desktop),
-            "Enter Full-Screen Stage"
-        );
-        assert_eq!(
-            stage_toggle_label(LayerSetting::Topmost),
-            "Enter Full-Screen Stage"
-        );
-        assert_eq!(
-            stage_toggle_label(LayerSetting::Stage),
-            "Exit Full-Screen Stage"
-        );
+        assert_eq!(t(Locale::En, layer_mode_label(LayerSetting::Topmost)), "Layer: Always on Top");
+        assert_eq!(t(Locale::ZhTw, layer_mode_label(LayerSetting::Topmost)), "層級：永遠置頂");
+        assert_eq!(t(Locale::ZhCn, stage_toggle_label(LayerSetting::Stage)), "退出全屏场景");
+        assert_eq!(t(Locale::ZhTw, pause_resume_label(true)), "繼續");
     }
 
     #[test]

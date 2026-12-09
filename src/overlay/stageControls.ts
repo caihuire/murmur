@@ -1,8 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
+import { t } from '../shared/i18n.ts';
 import type { AppConfig, StageTheme } from '../shared/types.ts';
 
 export const STAGE_HOVER_ZONE_PX = 80;
 export const STAGE_BAR_AUTO_HIDE_MS = 2500;
+/** Must match `#stage-bar { bottom: calc(20px + …) }` in index.html. */
+export const STAGE_BAR_BOTTOM_PX = 20;
 
 export type StageKeyAction =
   | { type: 'exit-stage' }
@@ -159,6 +162,16 @@ export class StageControls {
     window.addEventListener('keydown', this.handleKeyDown);
   }
 
+  /**
+   * Bottom area (px) taken by the Stage bar, measured from the viewport bottom
+   * to the bar's top edge; 0 outside Stage. Reserved even while the bar is
+   * auto-hidden so the HUD doesn't jump when the bar appears.
+   */
+  public reservedBottomPx(): number {
+    if (!this.isStage || !this.barEl) return 0;
+    return STAGE_BAR_BOTTOM_PX + this.bottomInset + this.barEl.offsetHeight;
+  }
+
   public isPointerOverBar(): boolean {
     return this.isStage && this.pointerOverBar;
   }
@@ -183,11 +196,13 @@ export class StageControls {
       btn.setAttribute('aria-pressed', String(btn.dataset.stageTheme === cfg.stageTheme));
     }
     if (this.pauseBtn) {
-      this.pauseBtn.textContent = cfg.paused ? 'Resume' : 'Pause';
+      this.pauseBtn.textContent = t(cfg.paused ? 'common.resume' : 'common.pause');
       this.pauseBtn.setAttribute('aria-pressed', String(cfg.paused));
     }
     if (this.visualBtn) {
-      this.visualBtn.textContent = cfg.visualMode === 'luminous' ? 'Luminous' : 'Starlings';
+      this.visualBtn.textContent = t(
+        cfg.visualMode === 'luminous' ? 'visual.luminous' : 'visual.starlings',
+      );
     }
   }
 
