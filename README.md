@@ -1,6 +1,58 @@
+<p align="center"><b>English</b> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.zh-CN.md">简体中文</a></p>
+
 # Murmur — Audio-Reactive Murmuration Visualizer
 
 A lightweight Windows desktop overlay built with **Tauri v2**, **Rust**, **TypeScript**, and **Three.js** that renders a real-time 3D starling murmuration driven by your system audio.
+
+![Stage mode, Dusk Marsh theme, with the live HUD and the Stage control bar](assets/screenshots/stage-hud-en.jpg)
+
+## Screenshots
+
+### Stage mode: themes
+
+<table>
+  <tr>
+    <td><img src="assets/screenshots/stage-dusk-marsh.jpg" alt="Dusk Marsh theme"></td>
+    <td><img src="assets/screenshots/stage-twilight-lake.jpg" alt="Twilight Lake theme"></td>
+    <td><img src="assets/screenshots/stage-golden-estuary.jpg" alt="Golden Estuary theme"></td>
+  </tr>
+  <tr>
+    <td align="center"><i>Dusk Marsh</i></td>
+    <td align="center"><i>Twilight Lake</i></td>
+    <td align="center"><i>Golden Estuary</i></td>
+  </tr>
+</table>
+
+*Random* mixes the sky, landscape, and lighting into a new scene each Stage session.
+
+### Visual modes
+
+<table>
+  <tr>
+    <td><img src="assets/screenshots/overlay-starlings.jpg" alt="Starlings visual mode in the desktop overlay"></td>
+    <td><img src="assets/screenshots/overlay-luminous.jpg" alt="Luminous visual mode in the desktop overlay"></td>
+    <td><img src="assets/screenshots/stage-luminous.jpg" alt="Luminous visual mode in Stage, Twilight Lake theme"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Starlings</b> (dark tint), desktop overlay</td>
+    <td align="center"><b>Luminous</b>, desktop overlay</td>
+    <td align="center"><b>Luminous</b> in Stage</td>
+  </tr>
+</table>
+
+In **Desktop** and **Topmost** layer modes the overlay is transparent. These shots use a plain backdrop; on your PC the birds fly over your own wallpaper and windows.
+
+### Settings and HUD
+
+<table>
+  <tr>
+    <td width="260"><img src="assets/screenshots/settings-en.png" alt="Settings popover" width="260"></td>
+    <td>
+      The <b>settings popover</b> opens from the system tray. It shows the audio device being captured and every option: visual mode, tint, opacity, flock size, bird size, music sensitivity, silence behaviour, layer mode, Stage theme, cursor interaction, HUD, and language.<br><br>
+      The optional <b>HUD</b> (in the first screenshot) shows the current mood, formation, flock count, BPM, beat, spectrum and mood meters, and flock parameters. In Stage, hovering the bottom edge reveals the <b>control bar</b> for themes, pause, visual mode, settings, and exiting Stage.
+    </td>
+  </tr>
+</table>
 
 ## Features
 
@@ -43,6 +95,7 @@ src/locales/zh-CN.json   # Simplified Chinese, PRC
 - **Adding a string:** add the key to **all three** files, then use `t('key')` in TypeScript, `data-i18n="key"` (or `data-i18n-title` / `data-i18n-aria-label`) in HTML, or `i18n::t(locale, "key")` in Rust. Placeholders use `{name}`, e.g. `"Listening ({device})"`.
 - **Language detection:** the `get_system_locale` command maps the Windows display language: `zh-TW`, `zh-HK`, `zh-MO` and any `zh-Hant-*` give Traditional; other Chinese gives Simplified; everything else gives English. The persisted `language` setting (`auto` | `en` | `zh-TW` | `zh-CN`) overrides it.
 - **Fonts:** `<html lang>` is set to `zh-Hant-TW` / `zh-Hans-CN`, selecting Microsoft JhengHei UI or Microsoft YaHei UI so characters use the correct regional forms.
+- **Documentation:** this README also exists as [`README.zh-TW.md`](README.zh-TW.md) and [`README.zh-CN.md`](README.zh-CN.md), each with screenshots of the UI in its own language (`assets/screenshots/*-{en,zh-TW,zh-CN}.*`). Update all three when the docs change.
 - **Safety nets:** tests fail if a locale file has a BOM or invalid UTF-8, is missing a key, or has mismatched placeholders; `.editorconfig` keeps editors saving as UTF-8. Audio error details from Windows are shown as-is (untranslated).
 
 ## Tech Stack
