@@ -24,11 +24,30 @@ A lightweight Windows desktop overlay built with **Tauri v2**, **Rust**, **TypeS
   - **Stage Controls:** Frosted-glass bottom-edge hover bar and keyboard shortcuts (`1`–`4` switch/re-roll themes, `Space` pause, `Esc` / `F11` exit Stage).
 - **Native Windows Overlay Integration**
   - Supports 3 layering modes: **Desktop** (transparent, click-through behind windows), **Topmost** (transparent, click-through above windows), and **Stage** (opaque full-screen scenic mode with taskbar/Alt-Tab entry).
-  - Excluded from Windows DWM Aero Peek fade, with fullscreen auto-pause, system tray menu, floating settings popover, and optional live HUD showing mood, BPM, and formation parameters.
+  - Excluded from Windows DWM Aero Peek fade, with fullscreen auto-pause, system tray menu, floating settings popover, and optional live HUD showing mood, BPM, and formation parameters (in Stage it sits just above the control bar).
+- **Localisation: English, 繁體中文 (Taiwan), 简体中文 (PRC)**
+  - Follows the Windows display language by default (**Auto**), or choose one under **Settings → Language**. Changes apply immediately to the settings popover, Stage bar, HUD, tray menu, and window titles.
+  - Chinese builds use the app name **椋鳥飛 / 椋鸟飞**, with region-specific wording (e.g. 設定 / 设置, 全螢幕 / 全屏) rather than a character conversion.
+
+## Localisation
+
+All UI text lives in three flat, UTF-8 (no BOM) JSON string tables, shared by the frontend and the Rust tray menu:
+
+```text
+src/locales/en.json      # English (source of truth for keys)
+src/locales/zh-TW.json   # Traditional Chinese, Taiwan
+src/locales/zh-CN.json   # Simplified Chinese, PRC
+```
+
+- **Editing wording:** change the value in the relevant JSON file. The frontend reads it via `src/shared/i18n.ts`; Rust embeds the same files with `include_str!` (`src-tauri/src/i18n`), so rebuild the app after editing.
+- **Adding a string:** add the key to **all three** files, then use `t('key')` in TypeScript, `data-i18n="key"` (or `data-i18n-title` / `data-i18n-aria-label`) in HTML, or `i18n::t(locale, "key")` in Rust. Placeholders use `{name}`, e.g. `"Listening ({device})"`.
+- **Language detection:** the `get_system_locale` command maps the Windows display language: `zh-TW`, `zh-HK`, `zh-MO` and any `zh-Hant-*` give Traditional; other Chinese gives Simplified; everything else gives English. The persisted `language` setting (`auto` | `en` | `zh-TW` | `zh-CN`) overrides it.
+- **Fonts:** `<html lang>` is set to `zh-Hant-TW` / `zh-Hans-CN`, selecting Microsoft JhengHei UI or Microsoft YaHei UI so characters use the correct regional forms.
+- **Safety nets:** tests fail if a locale file has a BOM or invalid UTF-8, is missing a key, or has mismatched placeholders; `.editorconfig` keeps editors saving as UTF-8. Audio error details from Windows are shown as-is (untranslated).
 
 ## Tech Stack
 
-- **Desktop / Backend:** Rust, Tauri v2, `windows` (WASAPI, Win32, DWM), `rustfft`
+- **Desktop / Backend:** Rust, Tauri v2, `windows` (WASAPI, Win32, DWM), `rustfft`, `sys-locale`
 - **Frontend / Rendering:** TypeScript, Three.js, Vite
 - **Testing:** Vitest, `cargo test`
 
@@ -61,10 +80,10 @@ npm run tauri build
 ### Run Tests
 
 ```bash
-# Frontend simulation & render tests
+# Frontend simulation, render & localisation tests
 npm test
 
-# Rust audio analysis & backend tests
+# Rust audio analysis, backend & localisation tests
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
@@ -81,12 +100,14 @@ cargo test --manifest-path src-tauri/Cargo.toml
 │   │   ├── hud.ts           # Optional live audio & flock HUD
 │   │   ├── stageControls.ts # Stage bottom hover bar & keyboard shortcuts
 │   │   └── main.ts          # Overlay entry point
+│   ├── locales/             # UI string tables: en, zh-TW, zh-CN (shared with Rust)
 │   ├── settings/            # Floating tray settings popover UI
-│   └── shared/              # Shared TypeScript types & defaults
+│   └── shared/              # Shared TypeScript types, defaults & i18n helpers
 └── src-tauri/
     └── src/
         ├── audio/       # WASAPI loopback capture & FFT/BPM/mood analysis
         ├── config/      # Persistent user settings
+        ├── i18n/        # System language detection & tray/window-title translation
         ├── tray/        # System tray icon & menu
         └── window/      # Win32/DWM transparent click-through overlay
 ```
