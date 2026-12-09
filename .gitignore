@@ -4,3 +4,16 @@ src-tauri/target/
 docs/
 *.log
 .DS_Store
+
+# Local tooling / personal workflow
+.claude/
+.githooks/post-commit
+.playwright-mcp/
+.superpowers/
+
+# Presentation decks
+*.pptx
+
+# Secrets safeguard
+.env
+.env.*
