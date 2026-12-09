@@ -61,7 +61,7 @@ In **Desktop** and **Topmost** layer modes the overlay is transparent. These sho
   - Real-time FFT spectral bands (`bass`, `mid`, `high`), smoothed energy, log-spectral onset detection, continuous groove pulse envelope, and comb-filter hysteresis BPM tracking.
   - Rolling musical mood analysis (`arousal` and `valence`) with automatic silence detection.
 - **3D Boids Flocking & 7 Mood-Coupled Formations (TypeScript / Three.js)**
-  - Spatial-hash accelerated 3D boids simulation scaling up to 12,000 birds (default 300–3,500), with optional dynamic mood-reactive flock sizing.
+  - Spatial-hash accelerated 3D boids simulation with an adjustable flock of 300–12,000 birds (default 6,000). Optional mood-reactive sizing (on by default) treats that number as a cap and varies how many birds are flying, from about 28% of it up to the full flock, with the music's mood.
   - Smoothly blends between 7 3D guide formations based on audio spectrum, mood, and musical phrasing:
     - *Orbital Drift*, *Figure-8 Ribbon*, *Swooping Wave*, *Rising Helix*, *Torus Ring*, *Dual Vortex*, and *Triple Cluster*.
   - Two visual modes (`starlings` with dark/light tint, or `luminous`) with configurable opacity, sensitivity, and silence behavior (`fade` or `glide`).
