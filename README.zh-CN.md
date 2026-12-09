@@ -170,3 +170,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
         ├── tray/        # 系统托盘图标与菜单
         └── window/      # Win32／DWM 透明可点击穿透叠加层
 ```
+
+## 许可证
+
+[MIT](LICENSE)

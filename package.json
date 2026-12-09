@@ -1,7 +1,8 @@
 {
   "name": "murmuration-visualizer",
   "private": true,
-  "version": "1.0.3",
+  "license": "MIT",
+  "version": "1.0.4",
   "type": "module",
   "scripts": {
     "dev": "vite",

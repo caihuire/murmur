@@ -170,3 +170,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
         ├── tray/        # System tray icon & menu
         └── window/      # Win32/DWM transparent click-through overlay
 ```
+
+## License
+
+[MIT](LICENSE)
