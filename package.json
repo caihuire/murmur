@@ -1,12 +1,12 @@
 {
   "name": "murmuration-visualizer",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "vitest run",
+    "test": "vitest run && node --test scripts/check-version-hook.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

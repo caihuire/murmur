@@ -77,6 +77,12 @@ npm run dev
 npm run tauri build
 ```
 
+### Versioning on Commits
+
+The app version starts at `1.0.0`. The `pre-commit` hook updates the app version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `package.json`, and `package-lock.json`. It increments the patch number from 0 to 99, then carries into the minor number: `1.0.99` becomes `1.1.0`. At `1.99.99`, it stops and requires a deliberate major-version change. An explicitly staged version change, including the initial `1.0.0` commit, is kept as written. Version parts are decimal and have no leading zeroes.
+
+This checkout already uses `.githooks`. In a new checkout, enable the tracked hooks with `git config core.hooksPath .githooks`. This also enables the existing `post-commit` hook, which rebuilds the release executable and pushes the branch. Stage any manual edits to the version files before committing; the `pre-commit` hook will not stage other unstaged edits in those files.
+
 ### Run Tests
 
 ```bash
