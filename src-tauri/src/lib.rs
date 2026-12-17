@@ -212,8 +212,11 @@ fn toggle_visual_mode(app: AppHandle) -> Result<AppConfig, String> {
 }
 
 #[tauri::command]
-fn open_settings(app: AppHandle) {
-    tray::show_settings_popover(&app, None);
+async fn open_settings(app: AppHandle) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        tray::show_settings_popover_blocking(&app, None);
+    })
+    .await;
 }
 
 #[tauri::command]

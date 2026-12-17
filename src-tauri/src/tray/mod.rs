@@ -59,6 +59,9 @@ struct PopoverBlurState {
     last_hidden_from_blur: Mutex<Option<Instant>>,
     last_shown_at: Mutex<Option<Instant>>,
     visibility_gen: AtomicU64,
+    /// Serializes off-main-thread settings window creation, showing, and idle destruction.
+    /// Never acquired on the main UI thread.
+    lifecycle_lock: Mutex<()>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,11 +229,11 @@ fn schedule_idle_destroy(app: &AppHandle) {
         .name("settings-idle-reap".to_string())
         .spawn(move || {
             std::thread::sleep(Duration::from_secs(SETTINGS_IDLE_DESTROY_SECS));
-            let still_same_gen = app_handle
-                .try_state::<PopoverBlurState>()
-                .map(|s| s.visibility_gen.load(Ordering::Acquire) == gen)
-                .unwrap_or(false);
-            if still_same_gen {
+            let Some(blur_state) = app_handle.try_state::<PopoverBlurState>() else {
+                return;
+            };
+            let _lifecycle = blur_state.lifecycle_lock.lock();
+            if blur_state.visibility_gen.load(Ordering::Acquire) == gen {
                 if let Some(settings) = app_handle.get_webview_window("settings") {
                     if !settings.is_visible().unwrap_or(false) {
                         let _ = settings.destroy();
@@ -257,37 +260,56 @@ fn ensure_settings_window(app: &AppHandle) -> Option<WebviewWindow> {
         POPOVER_LOGICAL_HEIGHT
     };
 
-    let window = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
-        .title(title)
-        .inner_size(POPOVER_LOGICAL_WIDTH, popover_height)
-        .transparent(true)
-        .decorations(false)
-        .shadow(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .visible(false)
-        .build()
-        .ok()?;
+    let window = match WebviewWindowBuilder::new(
+        app,
+        "settings",
+        WebviewUrl::App("settings.html".into()),
+    )
+    .title(title)
+    .inner_size(POPOVER_LOGICAL_WIDTH, popover_height)
+    .transparent(true)
+    .decorations(false)
+    .shadow(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .visible(false)
+    .build()
+    {
+        Ok(window) => window,
+        Err(e) => {
+            eprintln!("[murmur] failed to create settings window: {e}");
+            return None;
+        }
+    };
 
     attach_settings_events_to_window(app, &window);
     Some(window)
 }
 
-pub(crate) fn show_settings_popover(app: &AppHandle, tray_rect: Option<&Rect>) {
-    if let Some(blur_state) = app.try_state::<PopoverBlurState>() {
-        blur_state.visibility_gen.fetch_add(1, Ordering::AcqRel);
-        if let Ok(mut shown) = blur_state.last_shown_at.lock() {
-            *shown = Some(Instant::now());
-        }
+/// Must only be called from off the main UI thread (e.g. a worker thread or `spawn_blocking`).
+/// On Windows, calling `WebviewWindowBuilder::build()` synchronously on the main UI thread
+/// deadlocks WebView2's STA message pump (`wry#583`).
+pub(crate) fn show_settings_popover_blocking(app: &AppHandle, tray_rect: Option<&Rect>) {
+    let blur_state = app.try_state::<PopoverBlurState>();
+    let _lifecycle = blur_state.as_ref().map(|s| s.lifecycle_lock.lock());
+    if let Some(ref state) = blur_state {
+        state.visibility_gen.fetch_add(1, Ordering::AcqRel);
         if tray_rect.is_none() {
-            if let Ok(mut guard) = blur_state.last_hidden_from_blur.lock() {
+            if let Ok(mut guard) = state.last_hidden_from_blur.lock() {
                 *guard = None;
             }
         }
     }
     if let Some(settings) = ensure_settings_window(app) {
         position_settings_window(&settings, tray_rect);
+        // Record show time right before showing so WebView2 creation latency doesn't consume
+        // the transient-blur grace period.
+        if let Some(ref state) = blur_state {
+            if let Ok(mut shown) = state.last_shown_at.lock() {
+                *shown = Some(Instant::now());
+            }
+        }
         let _ = settings.show();
         #[cfg(windows)]
         if let Ok(hwnd) = settings.hwnd() {
@@ -299,6 +321,19 @@ pub(crate) fn show_settings_popover(app: &AppHandle, tray_rect: Option<&Rect>) {
         }
         let _ = settings.set_focus();
     }
+}
+
+pub(crate) fn show_settings_popover(app: &AppHandle, tray_rect: Option<&Rect>) {
+    if let Some(blur_state) = app.try_state::<PopoverBlurState>() {
+        blur_state.visibility_gen.fetch_add(1, Ordering::AcqRel);
+    }
+    let app_handle = app.clone();
+    let owned_rect = tray_rect.copied();
+    let _ = std::thread::Builder::new()
+        .name("settings-show".to_string())
+        .spawn(move || {
+            show_settings_popover_blocking(&app_handle, owned_rect.as_ref());
+        });
 }
 
 fn toggle_settings_popover(app: &AppHandle, tray_rect: &Rect) {

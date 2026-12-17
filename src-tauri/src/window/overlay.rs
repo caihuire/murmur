@@ -464,7 +464,7 @@ mod win {
                     .map_err(|e| format!("SetWindowPos enter stage failed: {e}"))?;
 
                     let _ = ShowWindow(hwnd, SW_SHOW);
-                    let _ = SetWindowPos(
+                    SetWindowPos(
                         hwnd,
                         HWND_NOTOPMOST,
                         0,
@@ -472,7 +472,8 @@ mod win {
                         0,
                         0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-                    );
+                    )
+                    .map_err(|e| format!("SetWindowPos clear stage topmost failed: {e}"))?;
                     let _ = BringWindowToTop(hwnd);
 
                     // The overlay is created with `skipTaskbar: true`, which makes tao call
