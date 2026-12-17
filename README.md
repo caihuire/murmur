@@ -2,7 +2,7 @@
 
 # Murmur — Audio-Reactive Murmuration Visualizer
 
-A lightweight Windows desktop overlay built with **Tauri v2**, **Rust**, **TypeScript**, and **Three.js** that renders a real-time 3D starling murmuration driven by your system audio.
+A lightweight Windows desktop overlay built with **Tauri v2**, **Rust**, **TypeScript**, and native **WebGL2** that renders a real-time 3D starling murmuration driven by your system audio.
 
 ![Stage mode, Dusk Marsh theme, with the live HUD and the Stage control bar](assets/screenshots/stage-hud-en.jpg)
 
@@ -48,7 +48,7 @@ In **Desktop** and **Topmost** layer modes the overlay is transparent. These sho
   <tr>
     <td width="260"><img src="assets/screenshots/settings-en.png" alt="Settings popover" width="260"></td>
     <td>
-      The <b>settings popover</b> opens from the system tray. It shows the audio device being captured and every option: visual mode, tint, opacity, flock size, bird size, music sensitivity, silence behaviour, layer mode, Stage theme, cursor interaction, HUD, and language.<br><br>
+      The <b>settings popover</b> opens from the system tray. It shows the audio device being captured and every option: visual mode, tint, opacity, flock size, bird size, music sensitivity, silence behaviour, layer mode, target display, Stage theme, cursor interaction, HUD, and language.<br><br>
       The optional <b>HUD</b> (in the first screenshot) shows the current mood, formation, flock count, BPM, beat, spectrum and mood meters, and flock parameters. In Stage, hovering the bottom edge reveals the <b>control bar</b> for themes, pause, visual mode, settings, and exiting Stage.
     </td>
   </tr>
@@ -60,23 +60,23 @@ In **Desktop** and **Topmost** layer modes the overlay is transparent. These sho
   - Captures live system audio directly via Windows WASAPI loopback — no virtual audio cables or microphone required.
   - Real-time FFT spectral bands (`bass`, `mid`, `high`), smoothed energy, log-spectral onset detection, continuous groove pulse envelope, and comb-filter hysteresis BPM tracking.
   - Rolling musical mood analysis (`arousal` and `valence`) with automatic silence detection.
-- **3D Boids Flocking & 7 Mood-Coupled Formations (TypeScript / Three.js)**
+- **3D Boids Flocking & 7 Mood-Coupled Formations (TypeScript / WebGL2)**
   - Spatial-hash accelerated 3D boids simulation with an adjustable flock of 300–12,000 birds (default 6,000). Optional mood-reactive sizing (on by default) treats that number as a cap and varies how many birds are flying, from about 28% of it up to the full flock, with the music's mood.
   - Smoothly blends between 7 3D guide formations based on audio spectrum, mood, and musical phrasing:
     - *Orbital Drift*, *Figure-8 Ribbon*, *Swooping Wave*, *Rising Helix*, *Torus Ring*, *Dual Vortex*, and *Triple Cluster*.
   - Two visual modes (`starlings` with dark/light tint, or `luminous`) with configurable opacity, sensitivity, and silence behavior (`fade` or `glide`).
 - **Stage Mode — Full-Screen Scenic Water & Sky Environment**
-  - Switch seamlessly from transparent desktop overlay into an opaque scenic **Stage** window with a 5-pass WebGL pipeline:
-    1. Half-resolution planar **bird reflection** render target.
-    2. **Atmospheric sky & 3-layer distant landscape**: 2D perspective-projected domain-warped clouds with directional sunset under-lighting, solar Mie glow / crepuscular rays or starry crescent-moon twilight, craggy mountain ridges, organic multi-scale deciduous/conifer forests, and drifting horizon mist.
-    3. **Reflective water surface**: rotated multi-octave wind ripples with calm glassy patches, seamless reflection of the sky, clouds, mountains, treeline, stars, and crescent moon, glittering sun/moon shimmer paths, planar flock reflection, and expanding concentric wakes from low-swooping birds.
+  - Switch seamlessly from transparent desktop overlay into an opaque scenic **Stage** window powered by an optimized multi-pass native **WebGL2** pipeline:
+    1. Half-resolution planar **bird reflection** render target (using the lightweight compact instanced starling mesh).
+    2. **Atmospheric sky & 3-layer distant landscape**: quarter-resolution 30 Hz cloud & horizon-mist FBO composited at 60 Hz with audio-reactive sunset under-lighting, solar Mie glow / crepuscular rays or starry crescent-moon twilight, and a pre-baked `2048×1` 1D landscape LUT (craggy mountain ridges, deciduous/conifer forests, and shoreline spits) rendered into an above-horizon sky-band FBO and hardware-blitted to screen.
+    3. **Reflective water surface**: single-pass analytic multi-octave wind-ripple gradients with calm glassy patches, direct texture-sampled reflection of the sky FBO (clouds, mountains, treeline, stars, and crescent moon), glittering sun/moon shimmer paths, planar flock reflection, and expanding concentric wakes from low-swooping birds (skipped when idle).
     4. Main 3D starling murmuration with subtle dusk rim-tinting and water-floor clearance cushion.
-    5. **3D instanced foreground foliage**: curved swaying reeds, smooth cattail seed heads with backlit sunset rim-lighting, and drifting dusk air motes.
+    5. **3D instanced foreground foliage**: curved swaying reeds (drawing only active density instances), smooth cattail seed heads with backlit sunset rim-lighting, and drifting dusk air motes.
   - **4 Themes:** *Dusk Marsh*, *Twilight Lake*, *Golden Estuary*, and *Random* (seeded per Stage session; press again to re-roll).
   - **Stage Controls:** Frosted-glass bottom-edge hover bar and keyboard shortcuts (`1`–`4` switch/re-roll themes, `Space` pause, `Esc` / `F11` exit Stage).
 - **Native Windows Overlay Integration**
   - Supports 3 layering modes: **Desktop** (transparent, click-through behind windows), **Topmost** (transparent, click-through above windows), and **Stage** (opaque full-screen scenic mode with taskbar/Alt-Tab entry).
-  - Excluded from Windows DWM Aero Peek fade, with fullscreen auto-pause, system tray menu, floating settings popover, and optional live HUD showing mood, BPM, and formation parameters (in Stage it sits just above the control bar).
+  - Multi-monitor display selection, excluded from Windows DWM Aero Peek fade, fullscreen/minimized auto-pause (in both Desktop and Stage modes), system tray menu, floating settings popover, and optional live HUD showing mood, BPM, and formation parameters (in Stage it sits just above the control bar).
 - **Localisation: English, 繁體中文 (Taiwan), 简体中文 (PRC)**
   - Follows the Windows display language by default (**Auto**), or choose one under **Settings → Language**. Changes apply immediately to the settings popover, Stage bar, HUD, tray menu, and window titles.
   - Chinese builds use the app name **椋鳥飛 / 椋鸟飞**, with region-specific wording (e.g. 設定 / 设置, 全螢幕 / 全屏) rather than a character conversion.
@@ -101,7 +101,7 @@ src/locales/zh-CN.json   # Simplified Chinese, PRC
 ## Tech Stack
 
 - **Desktop / Backend:** Rust, Tauri v2, `windows` (WASAPI, Win32, DWM), `rustfft`, `sys-locale`
-- **Frontend / Rendering:** TypeScript, Three.js, Vite
+- **Frontend / Rendering:** TypeScript, native WebGL2, Vite
 - **Testing:** Vitest, `cargo test`
 
 ## Prerequisites
@@ -152,8 +152,9 @@ cargo test --manifest-path src-tauri/Cargo.toml
 ├── src/
 │   ├── overlay/
 │   │   ├── render/
-│   │   │   ├── stage/       # Stage 5-pass environment, sky/water shaders, themes, 3D reeds & wakes
-│   │   │   ├── renderer.ts  # Three.js instanced flock renderer
+│   │   │   ├── stage/       # Stage cloud/sky/water FBOs, 1D landscape LUT, themes, 3D reeds & wakes
+│   │   │   ├── gl.ts        # Minimal native WebGL2 math, shader & FBO helpers
+│   │   │   ├── renderer.ts  # Native WebGL2 instanced flock renderer
 │   │   │   └── shaders.ts   # Starling wing-flex, water-clip & luminous shaders
 │   │   ├── sim/             # 3D boids flock, spatial hash, 7-formation attractors
 │   │   ├── hud.ts           # Optional live audio & flock HUD
