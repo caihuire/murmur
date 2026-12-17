@@ -76,6 +76,7 @@ const stageControls = new StageControls({
 let config: AppConfig = { ...DEFAULT_CONFIG };
 let systemLocale: Locale = 'en';
 let isOccluded = false;
+let isDocumentHidden = typeof document !== 'undefined' ? document.hidden : false;
 let currentAudio: AudioFrame = makeSilentAudio();
 let lastFrameTime = performance.now();
 let lastLoopTime = 0;
@@ -103,7 +104,7 @@ function isStageMode(): boolean {
 }
 
 function canRun(): boolean {
-  if (config.paused || (!isStageMode() && isOccluded)) {
+  if (config.paused || isOccluded || isDocumentHidden) {
     return false;
   }
   // In Stage mode, keep the RAF loop alive during silence fade so sky & water stay animated
@@ -128,10 +129,12 @@ function haltRendering(): void {
   telemetry.fps = 0;
   hud.setVisible(false);
   if (isStageMode()) {
-    // Draw the scenic frame once per change, not on every audio frame while paused.
-    if (wasRunning) staticFrameGate.markDirty();
-    if (staticFrameGate.consume()) {
-      renderer.renderStaticStage(sim, currentAudio);
+    // Draw the scenic frame once per change while paused & visible; skip when hidden/occluded.
+    if (!isOccluded && !isDocumentHidden) {
+      if (wasRunning) staticFrameGate.markDirty();
+      if (staticFrameGate.consume()) {
+        renderer.renderStaticStage(sim, currentAudio);
+      }
     }
   } else {
     renderer.clear();
@@ -190,7 +193,7 @@ function applyConfig(next: AppConfig): void {
 function tick(now: number): void {
   rafId = null;
 
-  if (config.paused || (!isStageMode() && isOccluded)) {
+  if (config.paused || isOccluded || isDocumentHidden) {
     haltRendering();
     return;
   }
@@ -286,9 +289,14 @@ window.addEventListener('resize', () => {
   renderer.resize(window.innerWidth, window.innerHeight);
   hud.setBottomReserve(stageControls.reservedBottomPx());
   staticFrameGate.markDirty();
-  if (isStageMode() && telemetry.isHalted && staticFrameGate.consume()) {
+  if (isStageMode() && telemetry.isHalted && !isOccluded && !isDocumentHidden && staticFrameGate.consume()) {
     renderer.renderStaticStage(sim, currentAudio);
   }
+});
+
+document.addEventListener('visibilitychange', () => {
+  isDocumentHidden = document.hidden;
+  ensureLoopRunning();
 });
 
 // Fallback pointer listener for non-Tauri browser preview

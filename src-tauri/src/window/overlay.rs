@@ -1,5 +1,19 @@
+use serde::Serialize;
 use std::sync::atomic::AtomicU8;
+use std::sync::{Mutex, OnceLock};
 use tauri::WebviewWindow;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayInfo {
+    pub id: String,
+    pub index: usize,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub is_primary: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -10,10 +24,28 @@ pub enum LayerMode {
 }
 
 static CURRENT_LAYER_MODE: AtomicU8 = AtomicU8::new(LayerMode::Desktop as u8);
+static TARGET_DISPLAY_ID: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+fn target_display_lock() -> &'static Mutex<Option<String>> {
+    TARGET_DISPLAY_ID.get_or_init(|| Mutex::new(None))
+}
+
+pub fn store_target_display_id(display_id: Option<&str>) {
+    if let Ok(mut guard) = target_display_lock().lock() {
+        *guard = display_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+}
+
+fn current_target_display_id() -> Option<String> {
+    target_display_lock().lock().ok().and_then(|g| g.clone())
+}
 
 #[cfg(windows)]
 mod win {
-    use super::{LayerMode, CURRENT_LAYER_MODE};
+    use super::{current_target_display_id, DisplayInfo, LayerMode, CURRENT_LAYER_MODE};
     use std::sync::atomic::Ordering;
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{
@@ -22,18 +54,20 @@ mod win {
     };
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_EXCLUDED_FROM_PEEK};
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+        EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO,
+        MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY,
     };
     use windows::Win32::UI::Shell::{
         DefSubclassProc, SHQueryUserNotificationState, SetWindowSubclass,
         QUNS_RUNNING_D3D_FULL_SCREEN,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
-        GetWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, SetWindowLongPtrW,
-        SetForegroundWindow, SetWindowPos, ShowWindow, SW_HIDE, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GW_HWNDPREV, HWND_BOTTOM,
-        HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_DISPLAYCHANGE,
+        BringWindowToTop, EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos,
+        GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, IsIconic,
+        IsWindowVisible, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HWND_BOTTOM, HWND_NOTOPMOST,
+        HWND_TOP, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WINDOWPOS, WM_DISPLAYCHANGE,
         WM_WINDOWPOSCHANGING, WS_CAPTION, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_LAYERED,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE,
         WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
@@ -146,7 +180,7 @@ mod win {
                 }
             }
         } else if msg == WM_DISPLAYCHANGE {
-            let _ = resize_to_primary_monitor(hwnd, current_layer_mode(), false);
+            let _ = resize_to_target_monitor(hwnd, current_layer_mode(), false);
         }
         DefSubclassProc(hwnd, msg, wparam, lparam)
     }
@@ -157,6 +191,56 @@ mod win {
             2 => LayerMode::Stage,
             _ => LayerMode::Desktop,
         }
+    }
+
+    const MONITORINFOF_PRIMARY: u32 = 1;
+
+    unsafe extern "system" fn enum_monitors_proc(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rc: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
+        let mut mi = MONITORINFOEXW::default();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(hmon, &mut mi.monitorInfo as *mut MONITORINFO).as_bool() {
+            let rc = mi.monitorInfo.rcMonitor;
+            let nul_pos = mi
+                .szDevice
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(mi.szDevice.len());
+            let id = String::from_utf16_lossy(&mi.szDevice[..nul_pos]);
+            let is_primary = (mi.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0;
+            let list = &mut *(lparam.0 as *mut Vec<DisplayInfo>);
+            list.push(DisplayInfo {
+                id,
+                index: 0,
+                x: rc.left,
+                y: rc.top,
+                width: (rc.right - rc.left).max(1),
+                height: (rc.bottom - rc.top).max(1),
+                is_primary,
+            });
+        }
+        BOOL(1)
+    }
+
+    pub fn enumerate_displays() -> Vec<DisplayInfo> {
+        let mut list = Vec::<DisplayInfo>::new();
+        unsafe {
+            let _ = EnumDisplayMonitors(
+                HDC::default(),
+                None,
+                Some(enum_monitors_proc),
+                LPARAM(&mut list as *mut Vec<DisplayInfo> as isize),
+            );
+        }
+        list.sort_by(|a, b| a.x.cmp(&b.x).then_with(|| a.y.cmp(&b.y)).then_with(|| a.id.cmp(&b.id)));
+        for (i, d) in list.iter_mut().enumerate() {
+            d.index = i + 1;
+        }
+        list
     }
 
     pub fn primary_monitor_rect() -> RECT {
@@ -175,12 +259,28 @@ mod win {
         }
     }
 
-    pub fn resize_to_primary_monitor(
+    pub fn target_monitor_rect() -> RECT {
+        if let Some(target_id) = current_target_display_id() {
+            for d in enumerate_displays() {
+                if d.id == target_id {
+                    return RECT {
+                        left: d.x,
+                        top: d.y,
+                        right: d.x + d.width,
+                        bottom: d.y + d.height,
+                    };
+                }
+            }
+        }
+        primary_monitor_rect()
+    }
+
+    pub fn resize_to_target_monitor(
         hwnd: HWND,
         mode: LayerMode,
         frame_changed: bool,
     ) -> Result<(), String> {
-        let rc = primary_monitor_rect();
+        let rc = target_monitor_rect();
         let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
         if frame_changed {
             flags |= SWP_FRAMECHANGED;
@@ -252,7 +352,7 @@ mod win {
                 return Err("SetWindowSubclass failed".to_string());
             }
         }
-        resize_to_primary_monitor(hwnd, mode, true)
+        resize_to_target_monitor(hwnd, mode, true)
     }
 
     /// Strips caption/frame bits back to a borderless WS_POPUP. tao's `apply_diff`
@@ -348,10 +448,13 @@ mod win {
                         .map_err(|e| format!("SetWindowPos clear topmost failed: {e}"))?;
                     }
 
-                    let rc = primary_monitor_rect();
+                    let rc = target_monitor_rect();
+                    // Briefly promote to HWND_TOPMOST then HWND_NOTOPMOST so Windows reliably
+                    // raises Stage above all normal windows and the taskbar even when triggered
+                    // from the system tray (where Explorer holds the foreground lock).
                     SetWindowPos(
                         hwnd,
-                        HWND_TOP,
+                        HWND_TOPMOST,
                         rc.left,
                         rc.top,
                         rc.right - rc.left,
@@ -359,6 +462,18 @@ mod win {
                         SWP_FRAMECHANGED | SWP_SHOWWINDOW,
                     )
                     .map_err(|e| format!("SetWindowPos enter stage failed: {e}"))?;
+
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_NOTOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                    );
+                    let _ = BringWindowToTop(hwnd);
 
                     // The overlay is created with `skipTaskbar: true`, which makes tao call
                     // ITaskbarList::DeleteTab. That shell-level removal persists regardless of
@@ -402,7 +517,7 @@ mod win {
                     if mode == LayerMode::Topmost {
                         set_desktop_owner(hwnd, None);
                     }
-                    resize_to_primary_monitor(hwnd, mode, true)
+                    resize_to_target_monitor(hwnd, mode, true)
                 }
                 LayerMode::Topmost => {
                     set_desktop_owner(hwnd, None);
@@ -453,6 +568,11 @@ mod win {
 
     pub fn is_fullscreen_occluded(overlay_hwnd: isize) -> bool {
         unsafe {
+            if overlay_hwnd != 0
+                && IsIconic(HWND(overlay_hwnd as *mut core::ffi::c_void)).as_bool()
+            {
+                return true;
+            }
             if let Ok(state) = SHQueryUserNotificationState() {
                 if state == QUNS_RUNNING_D3D_FULL_SCREEN {
                     return true;
@@ -478,7 +598,7 @@ mod win {
             if GetWindowRect(fg, &mut fg_rect).is_err() {
                 return false;
             }
-            let mon = primary_monitor_rect();
+            let mon = target_monitor_rect();
             fg_rect.left <= mon.left
                 && fg_rect.top <= mon.top
                 && fg_rect.right >= mon.right
@@ -496,7 +616,7 @@ mod win {
             let got_rect = overlay_hwnd != 0
                 && GetWindowRect(HWND(overlay_hwnd as *mut core::ffi::c_void), &mut rect).is_ok();
             if !got_rect {
-                rect = primary_monitor_rect();
+                rect = target_monitor_rect();
             }
             let w = (rect.right - rect.left) as f32;
             let h = (rect.bottom - rect.top) as f32;
@@ -513,7 +633,23 @@ mod win {
     }
 }
 
-pub fn configure_overlay_window(window: &WebviewWindow, mode: LayerMode) -> Result<(), String> {
+pub fn list_displays() -> Vec<DisplayInfo> {
+    #[cfg(windows)]
+    {
+        win::enumerate_displays()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+pub fn configure_overlay_window(
+    window: &WebviewWindow,
+    mode: LayerMode,
+    display_id: Option<&str>,
+) -> Result<(), String> {
+    store_target_display_id(display_id);
     window
         .set_ignore_cursor_events(true)
         .map_err(|e| format!("set_ignore_cursor_events failed: {e}"))?;
@@ -524,6 +660,24 @@ pub fn configure_overlay_window(window: &WebviewWindow, mode: LayerMode) -> Resu
     {
         let hwnd = window.hwnd().map_err(|e| format!("hwnd error: {e}"))?;
         win::apply_overlay_styles(windows::Win32::Foundation::HWND(hwnd.0), mode)?;
+    }
+    Ok(())
+}
+
+pub fn set_target_display(
+    window: &WebviewWindow,
+    display_id: Option<&str>,
+    mode: LayerMode,
+) -> Result<(), String> {
+    store_target_display_id(display_id);
+    #[cfg(windows)]
+    {
+        let hwnd = window.hwnd().map_err(|e| format!("hwnd error: {e}"))?;
+        win::resize_to_target_monitor(windows::Win32::Foundation::HWND(hwnd.0), mode, true)?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, mode);
     }
     Ok(())
 }

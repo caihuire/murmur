@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import { compileProgram, getUniformLocations, type RgbColor } from '../gl.ts';
 import type { StageThemePalette } from './stageThemes.ts';
 
 const MAX_REEDS = 220;
@@ -167,29 +167,75 @@ function mulberry32(seed: number): () => number {
   };
 }
 
+const REED_VERT_PREFIX = `precision highp float;
+attribute vec3 position;
+`;
+const REED_FRAG_PREFIX = `precision highp float;
+`;
+const MOTE_VERT_PREFIX = `precision highp float;
+`;
+const MOTE_FRAG_PREFIX = `precision highp float;
+`;
+
+const REED_UNIFORMS = [
+  'uTime',
+  'uAspect',
+  'uBass',
+  'uAudioEnergy',
+  'uReedDensity',
+  'uCattailDensity',
+  'uSunX',
+  'uReedColor',
+  'uSunGlow',
+  'uSkyHorizon',
+] as const;
+
+const MOTE_UNIFORMS = ['uTime', 'uAspect', 'uAudioEnergy', 'uSunGlow'] as const;
+
 /**
  * Lightweight 3D-layered foreground botanical framing (curved swaying reeds,
  * cattails/bulrushes with sunset rim-light, and drifting dusk air motes).
  * Zero per-frame heap allocations; rendered in Pass 5 over the flock & water.
  */
 export class ForegroundFoliage {
-  public readonly scene: THREE.Scene;
-  public readonly camera: THREE.OrthographicCamera;
+  private readonly basePos: Float32Array;
+  private readonly baseIndices: Uint16Array;
+  private readonly anchors = new Float32Array(MAX_REEDS * 3);
+  private readonly shapes = new Float32Array(MAX_REEDS * 4);
+  private readonly metas = new Float32Array(MAX_REEDS * 4);
+  private readonly moteData = new Float32Array(MOTE_COUNT * 4);
 
-  private readonly reedGeo: THREE.InstancedBufferGeometry;
-  private readonly reedMat: THREE.ShaderMaterial;
-  private readonly moteGeo: THREE.BufferGeometry;
-  private readonly moteMat: THREE.ShaderMaterial;
-
-  private readonly anchorAttr: THREE.InstancedBufferAttribute;
-  private readonly shapeAttr: THREE.InstancedBufferAttribute;
-  private readonly metaAttr: THREE.InstancedBufferAttribute;
+  private layoutDirty = true;
   private lastLayoutSeed = -1;
 
-  constructor() {
-    this.scene = new THREE.Scene();
-    this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  private uTime = 0;
+  private uAspect = 16 / 9;
+  private uBass = 0;
+  private uAudioEnergy = 0;
+  private uReedDensity = 1.0;
+  private uCattailDensity = 0.9;
+  private uSunX = 0.52;
+  private uReedColor: RgbColor = [0, 0, 0];
+  private uSunGlow: RgbColor = [0, 0, 0];
+  private uSkyHorizon: RgbColor = [0, 0, 0];
 
+  // Lazily initialized WebGL2 resources
+  private gl: WebGL2RenderingContext | null = null;
+  private reedProgram: WebGLProgram | null = null;
+  private reedLocs: Record<string, WebGLUniformLocation | null> = {};
+  private reedVao: WebGLVertexArrayObject | null = null;
+  private reedPosBuf: WebGLBuffer | null = null;
+  private reedIdxBuf: WebGLBuffer | null = null;
+  private anchorBuf: WebGLBuffer | null = null;
+  private shapeBuf: WebGLBuffer | null = null;
+  private metaBuf: WebGLBuffer | null = null;
+
+  private moteProgram: WebGLProgram | null = null;
+  private moteLocs: Record<string, WebGLUniformLocation | null> = {};
+  private moteVao: WebGLVertexArrayObject | null = null;
+  private moteBuf: WebGLBuffer | null = null;
+
+  constructor() {
     // Build shared multi-segment blade strip geometry (x in [-1, 1], y in [0, 1])
     const basePos: number[] = [];
     const indices: number[] = [];
@@ -203,84 +249,102 @@ export class ForegroundFoliage {
         indices.push(row + 1, row + 3, row + 2);
       }
     }
-
-    this.reedGeo = new THREE.InstancedBufferGeometry();
-    this.reedGeo.setAttribute('position', new THREE.Float32BufferAttribute(basePos, 3));
-    this.reedGeo.setIndex(indices);
-    this.reedGeo.instanceCount = MAX_REEDS;
-
-    this.anchorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_REEDS * 3), 3);
-    this.shapeAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_REEDS * 4), 4);
-    this.metaAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_REEDS * 4), 4);
-
-    this.reedGeo.setAttribute('aAnchor', this.anchorAttr);
-    this.reedGeo.setAttribute('aShape', this.shapeAttr);
-    this.reedGeo.setAttribute('aMeta', this.metaAttr);
-
-    this.reedMat = new THREE.ShaderMaterial({
-      vertexShader: REED_VERTEX_SHADER,
-      fragmentShader: REED_FRAGMENT_SHADER,
-      transparent: true,
-      depthTest: false,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      uniforms: {
-        uTime: { value: 0 },
-        uAspect: { value: 16 / 9 },
-        uBass: { value: 0 },
-        uAudioEnergy: { value: 0 },
-        uReedDensity: { value: 1.0 },
-        uCattailDensity: { value: 0.9 },
-        uSunX: { value: 0.52 },
-        uReedColor: { value: new THREE.Color() },
-        uSunGlow: { value: new THREE.Color() },
-        uSkyHorizon: { value: new THREE.Color() },
-      },
-    });
-
-    const reedMesh = new THREE.Mesh(this.reedGeo, this.reedMat);
-    reedMesh.frustumCulled = false;
-    this.scene.add(reedMesh);
+    this.basePos = new Float32Array(basePos);
+    this.baseIndices = new Uint16Array(indices);
 
     // Subtle drifting dusk air motes near the foreground reedbeds
-    const moteData = new Float32Array(MOTE_COUNT * 4);
-    const dummyPos = new Float32Array(MOTE_COUNT * 3);
     const rand = mulberry32(90210);
     for (let i = 0; i < MOTE_COUNT; i++) {
-      // Bias motes gently toward left/right reed clusters and lower half
       const side = rand() < 0.5 ? -1 : 1;
       const mx = side * (0.28 + rand() * 0.72);
       const my = -0.88 + rand() * 0.82;
-      moteData[i * 4 + 0] = mx;
-      moteData[i * 4 + 1] = my;
-      moteData[i * 4 + 2] = rand();
-      moteData[i * 4 + 3] = 2.0 + rand() * 2.8;
+      this.moteData[i * 4 + 0] = mx;
+      this.moteData[i * 4 + 1] = my;
+      this.moteData[i * 4 + 2] = rand();
+      this.moteData[i * 4 + 3] = 2.0 + rand() * 2.8;
     }
 
-    this.moteGeo = new THREE.BufferGeometry();
-    this.moteGeo.setAttribute('position', new THREE.BufferAttribute(dummyPos, 3));
-    this.moteGeo.setAttribute('aMote', new THREE.BufferAttribute(moteData, 4));
-
-    this.moteMat = new THREE.ShaderMaterial({
-      vertexShader: MOTE_VERTEX_SHADER,
-      fragmentShader: MOTE_FRAGMENT_SHADER,
-      transparent: true,
-      depthTest: false,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      uniforms: {
-        uTime: { value: 0 },
-        uAspect: { value: 16 / 9 },
-        uAudioEnergy: { value: 0 },
-        uSunGlow: { value: new THREE.Color() },
-      },
-    });
-
-    const motePoints = new THREE.Points(this.moteGeo, this.moteMat);
-    motePoints.frustumCulled = false;
-    this.scene.add(motePoints);
-
     this.rebuildLayout(1.37);
+  }
+
+  private ensureGl(gl: WebGL2RenderingContext): void {
+    if (this.reedProgram && this.gl === gl) return;
+    this.gl = gl;
+
+    this.reedProgram = compileProgram(
+      gl,
+      REED_VERTEX_SHADER,
+      REED_FRAGMENT_SHADER,
+      REED_VERT_PREFIX,
+      REED_FRAG_PREFIX,
+    );
+    this.reedLocs = getUniformLocations(gl, this.reedProgram, REED_UNIFORMS);
+
+    this.reedVao = gl.createVertexArray();
+    gl.bindVertexArray(this.reedVao);
+
+    const bindAttr = (
+      buf: WebGLBuffer | null,
+      name: string,
+      size: number,
+      divisor: number,
+    ): void => {
+      const loc = gl.getAttribLocation(this.reedProgram!, name);
+      if (loc < 0 || !buf) return;
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+      if (divisor > 0) gl.vertexAttribDivisor(loc, divisor);
+    };
+
+    this.reedPosBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.reedPosBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, this.basePos, gl.STATIC_DRAW);
+    bindAttr(this.reedPosBuf, 'position', 3, 0);
+
+    this.reedIdxBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.reedIdxBuf);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.baseIndices, gl.STATIC_DRAW);
+
+    this.anchorBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.anchorBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, this.anchors, gl.STATIC_DRAW);
+    bindAttr(this.anchorBuf, 'aAnchor', 3, 1);
+
+    this.shapeBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.shapeBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, this.shapes, gl.STATIC_DRAW);
+    bindAttr(this.shapeBuf, 'aShape', 4, 1);
+
+    this.metaBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.metaBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, this.metas, gl.STATIC_DRAW);
+    bindAttr(this.metaBuf, 'aMeta', 4, 1);
+
+    this.layoutDirty = false;
+
+    // Motes
+    this.moteProgram = compileProgram(
+      gl,
+      MOTE_VERTEX_SHADER,
+      MOTE_FRAGMENT_SHADER,
+      MOTE_VERT_PREFIX,
+      MOTE_FRAG_PREFIX,
+    );
+    this.moteLocs = getUniformLocations(gl, this.moteProgram, MOTE_UNIFORMS);
+
+    this.moteVao = gl.createVertexArray();
+    gl.bindVertexArray(this.moteVao);
+    this.moteBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.moteBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, this.moteData, gl.STATIC_DRAW);
+    const moteLoc = gl.getAttribLocation(this.moteProgram, 'aMote');
+    if (moteLoc >= 0) {
+      gl.enableVertexAttribArray(moteLoc);
+      gl.vertexAttribPointer(moteLoc, 4, gl.FLOAT, false, 0, 0);
+    }
+
+    gl.bindVertexArray(null);
   }
 
   private rebuildLayout(seedFloat: number): void {
@@ -289,11 +353,10 @@ export class ForegroundFoliage {
     this.lastLayoutSeed = seedInt;
 
     const rand = mulberry32(seedInt ^ 0x51f15e);
-    const anchors = this.anchorAttr.array as Float32Array;
-    const shapes = this.shapeAttr.array as Float32Array;
-    const metas = this.metaAttr.array as Float32Array;
+    const anchors = this.anchors;
+    const shapes = this.shapes;
+    const metas = this.metas;
 
-    // Create 6 organic clump centers along left & right foreground banks
     const clumps = [
       -0.96, -0.82, -0.66, -0.48,
       0.48, 0.66, 0.82, 0.96,
@@ -306,29 +369,23 @@ export class ForegroundFoliage {
       let x: number;
       let edgeWeight: number;
       if (i < MAX_REEDS * 0.84) {
-        // Organic reed & cattail clumps framing the left and right edges
         const clump = clumps[Math.floor(rand() * clumps.length)];
         x = clump + (rand() - 0.5) * 0.24;
         edgeWeight = Math.min(1, Math.max(0, (Math.abs(x) - 0.34) / 0.64));
       } else {
-        // Low sparse foreground grasses along bottom center shoreline
         x = (rand() * 2 - 1) * 0.62;
         edgeWeight = 0.14 + rand() * 0.18;
       }
 
-      const depth = rand(); // 0 = very close foreground, 1 = slightly farther reedbed
+      const depth = rand();
       const yRoot = -1.03 + depth * 0.04;
-
-      // Taller reeds on outer margins (can reach gently across horizon!), shorter toward center
       const height = (0.14 + rand() * 0.44) * (0.28 + 0.86 * edgeWeight) * (1.0 - depth * 0.22);
       const baseWidth = (0.0055 + rand() * 0.0065) * (1.1 - depth * 0.35);
 
-      // Natural inward lean toward open water + organic arch
       const inward = x < 0 ? 1 : -1;
       const lean = inward * (0.02 + rand() * 0.09) + (rand() - 0.5) * 0.08;
       const arch = inward * (0.03 + rand() * 0.11) * (rand() < 0.72 ? 1 : -0.6);
 
-      // ~18% of tall outer-clump stalks carry a cattail seed head
       const isTallEnough = height > 0.24 && Math.abs(x) > 0.46;
       const cattailFlag = isTallEnough && rand() < 0.22 ? 0.08 + rand() * 0.88 : 0.0;
 
@@ -347,46 +404,97 @@ export class ForegroundFoliage {
       metas[i4 + 3] = i / MAX_REEDS;
     }
 
-    this.anchorAttr.needsUpdate = true;
-    this.shapeAttr.needsUpdate = true;
-    this.metaAttr.needsUpdate = true;
+    this.layoutDirty = true;
   }
 
   public applyTheme(p: StageThemePalette): void {
-    const r = this.reedMat.uniforms;
-    (r.uReedColor.value as THREE.Color).setRGB(p.reedColor[0], p.reedColor[1], p.reedColor[2]);
-    (r.uSunGlow.value as THREE.Color).setRGB(p.sunGlow[0], p.sunGlow[1], p.sunGlow[2]);
-    (r.uSkyHorizon.value as THREE.Color).setRGB(p.skyHorizon[0], p.skyHorizon[1], p.skyHorizon[2]);
-    r.uReedDensity.value = p.reedDensity;
-    r.uCattailDensity.value = p.cattailDensity;
-    r.uSunX.value = p.sunX;
-
-    (this.moteMat.uniforms.uSunGlow.value as THREE.Color).setRGB(
-      p.sunGlow[0],
-      p.sunGlow[1],
-      p.sunGlow[2],
-    );
-
+    this.uReedColor = [p.reedColor[0], p.reedColor[1], p.reedColor[2]];
+    this.uSunGlow = [p.sunGlow[0], p.sunGlow[1], p.sunGlow[2]];
+    this.uSkyHorizon = [p.skyHorizon[0], p.skyHorizon[1], p.skyHorizon[2]];
+    this.uReedDensity = p.reedDensity;
+    this.uCattailDensity = p.cattailDensity;
+    this.uSunX = p.sunX;
     this.rebuildLayout(p.landscapeSeed);
   }
 
   public update(elapsedSec: number, aspect: number, bass: number, energy: number): void {
-    const r = this.reedMat.uniforms;
-    r.uTime.value = elapsedSec;
-    r.uAspect.value = aspect;
-    r.uBass.value = bass;
-    r.uAudioEnergy.value = energy;
+    this.uTime = elapsedSec;
+    this.uAspect = aspect;
+    this.uBass = bass;
+    this.uAudioEnergy = energy;
+  }
 
-    const m = this.moteMat.uniforms;
-    m.uTime.value = elapsedSec;
-    m.uAspect.value = aspect;
-    m.uAudioEnergy.value = energy;
+  public render(gl: WebGL2RenderingContext): void {
+    this.ensureGl(gl);
+
+    if (this.layoutDirty && this.anchorBuf && this.shapeBuf && this.metaBuf) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.anchorBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.anchors);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.shapeBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.shapes);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.metaBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.metas);
+      this.layoutDirty = false;
+    }
+
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.disable(gl.CULL_FACE);
+    gl.enable(gl.BLEND);
+
+    // 1. Reeds (standard alpha blending, non-premultiplied) — draw only active instances
+    const activeReeds = Math.min(
+      MAX_REEDS,
+      Math.max(0, Math.ceil(MAX_REEDS * Math.min(1.0, Math.max(0.0, this.uReedDensity)))),
+    );
+    if (activeReeds > 0) {
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(this.reedProgram);
+      const rl = this.reedLocs;
+      gl.uniform1f(rl.uTime, this.uTime);
+      gl.uniform1f(rl.uAspect, this.uAspect);
+      gl.uniform1f(rl.uBass, this.uBass);
+      gl.uniform1f(rl.uAudioEnergy, this.uAudioEnergy);
+      gl.uniform1f(rl.uReedDensity, this.uReedDensity);
+      gl.uniform1f(rl.uCattailDensity, this.uCattailDensity);
+      gl.uniform1f(rl.uSunX, this.uSunX);
+      gl.uniform3f(rl.uReedColor, this.uReedColor[0], this.uReedColor[1], this.uReedColor[2]);
+      gl.uniform3f(rl.uSunGlow, this.uSunGlow[0], this.uSunGlow[1], this.uSunGlow[2]);
+      gl.uniform3f(rl.uSkyHorizon, this.uSkyHorizon[0], this.uSkyHorizon[1], this.uSkyHorizon[2]);
+
+      gl.bindVertexArray(this.reedVao);
+      gl.drawElementsInstanced(gl.TRIANGLES, this.baseIndices.length, gl.UNSIGNED_SHORT, 0, activeReeds);
+    }
+
+    // 2. Dusk air motes (additive blending)
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    gl.useProgram(this.moteProgram);
+    const ml = this.moteLocs;
+    gl.uniform1f(ml.uTime, this.uTime);
+    gl.uniform1f(ml.uAspect, this.uAspect);
+    gl.uniform1f(ml.uAudioEnergy, this.uAudioEnergy);
+    gl.uniform3f(ml.uSunGlow, this.uSunGlow[0], this.uSunGlow[1], this.uSunGlow[2]);
+
+    gl.bindVertexArray(this.moteVao);
+    gl.drawArrays(gl.POINTS, 0, MOTE_COUNT);
+    gl.bindVertexArray(null);
   }
 
   public dispose(): void {
-    this.reedGeo.dispose();
-    this.reedMat.dispose();
-    this.moteGeo.dispose();
-    this.moteMat.dispose();
+    const gl = this.gl;
+    if (!gl) return;
+    if (this.reedProgram) gl.deleteProgram(this.reedProgram);
+    if (this.reedVao) gl.deleteVertexArray(this.reedVao);
+    if (this.reedPosBuf) gl.deleteBuffer(this.reedPosBuf);
+    if (this.reedIdxBuf) gl.deleteBuffer(this.reedIdxBuf);
+    if (this.anchorBuf) gl.deleteBuffer(this.anchorBuf);
+    if (this.shapeBuf) gl.deleteBuffer(this.shapeBuf);
+    if (this.metaBuf) gl.deleteBuffer(this.metaBuf);
+    if (this.moteProgram) gl.deleteProgram(this.moteProgram);
+    if (this.moteVao) gl.deleteVertexArray(this.moteVao);
+    if (this.moteBuf) gl.deleteBuffer(this.moteBuf);
+    this.reedProgram = null;
+    this.moteProgram = null;
+    this.gl = null;
   }
 }

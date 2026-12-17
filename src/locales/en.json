@@ -41,6 +41,8 @@
   "layer.topmost": "Topmost",
   "layer.stage": "Stage",
   "settings.stageTheme": "Stage Theme",
+  "settings.display": "Display",
+  "settings.displayPrimary": "Primary",
   "settings.cursorReact": "Cursor React",
   "settings.hud": "On-Screen HUD",
   "settings.language": "Language",

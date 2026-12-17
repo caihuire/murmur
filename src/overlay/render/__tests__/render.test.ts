@@ -5,6 +5,7 @@ import {
 } from '../starlingGeometry.ts';
 import { createMurmurationMaterial } from '../shaders.ts';
 import {
+  CLOUD_FRAGMENT_SHADER,
   SKY_FRAGMENT_SHADER,
   SKY_VERTEX_SHADER,
   WATER_FRAGMENT_SHADER,
@@ -206,23 +207,30 @@ describe('createMurmurationMaterial', () => {
 });
 
 describe('stageShaders', () => {
-  it('defines sky and water shaders with dynamic horizon, shared landscape/cloud reflection, planar bird reflection, and 8-wake uniforms', () => {
+  it('defines decoupled cloud, sky-band, and analytic water shaders with LUT/FBO sampling and 8-wake uniforms', () => {
+    expect(CLOUD_FRAGMENT_SHADER).toContain('evalCloudDensity');
+    expect(CLOUD_FRAGMENT_SHADER).toContain('uCloudCoverage');
+    expect(CLOUD_FRAGMENT_SHADER).toContain('uMistDensity');
+
     expect(SKY_VERTEX_SHADER).toContain('vUv');
+    expect(SKY_FRAGMENT_SHADER).toContain('uCloudMap');
+    expect(SKY_FRAGMENT_SHADER).toContain('uLandscapeLut');
     expect(SKY_FRAGMENT_SHADER).toContain('uHorizonScreenY');
-    expect(SKY_FRAGMENT_SHADER).toContain('uTreelineHeight');
     expect(SKY_FRAGMENT_SHADER).toContain('uSkyHorizon');
     expect(SKY_FRAGMENT_SHADER).toContain('uCloudCoverage');
-    expect(SKY_FRAGMENT_SHADER).toContain('evalStageBackdrop');
 
     expect(WATER_VERTEX_SHADER).toContain('uTextureMatrix');
     expect(WATER_VERTEX_SHADER).toContain('vReflCoord');
     expect(WATER_VERTEX_SHADER).toContain('vClipPos');
     expect(WATER_FRAGMENT_SHADER).toContain('uReflectionMap');
+    expect(WATER_FRAGMENT_SHADER).toContain('uSkyMap');
     expect(WATER_FRAGMENT_SHADER).toContain('uHorizonScreenY');
+    expect(WATER_FRAGMENT_SHADER).toContain('uActiveWakeCount');
     expect(WATER_FRAGMENT_SHADER).toContain('uWakes[8]');
     expect(WATER_FRAGMENT_SHADER).toContain('uBass');
-    expect(WATER_FRAGMENT_SHADER).toContain('evalStageBackdrop');
+    expect(WATER_FRAGMENT_SHADER).toContain('evalWaterGrad');
     expect(WATER_FRAGMENT_SHADER).toContain('uWaterCalmness');
+    expect(WATER_FRAGMENT_SHADER).not.toContain('evalCloudDensity');
   });
 });
 

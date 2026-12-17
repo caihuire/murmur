@@ -1,10 +1,124 @@
-use rustfft::{num_complex::Complex, Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FFT_SIZE: usize = 2048;
+const HALF_FFT: usize = FFT_SIZE / 2;
+
+/// Compact in-place radix-2 Cooley-Tukey complex FFT + real-to-complex unpacker.
+/// Computes the first `HALF_FFT` (1024) positive-frequency bins of a 2048-point real FFT
+/// in half the time and memory of a full complex 2048-point FFT, with zero external crates.
+struct RealFft2048 {
+    bit_rev: [u16; HALF_FFT],
+    tw_re: [f32; HALF_FFT / 2],
+    tw_im: [f32; HALF_FFT / 2],
+    unpack_re: [f32; HALF_FFT / 2],
+    unpack_im: [f32; HALF_FFT / 2],
+}
+
+impl RealFft2048 {
+    fn new() -> Self {
+        let mut bit_rev = [0u16; HALF_FFT];
+        let bits = HALF_FFT.trailing_zeros();
+        for (i, slot) in bit_rev.iter_mut().enumerate() {
+            *slot = (i as u16).reverse_bits() >> (16 - bits);
+        }
+
+        let mut tw_re = [0.0f32; HALF_FFT / 2];
+        let mut tw_im = [0.0f32; HALF_FFT / 2];
+        for k in 0..(HALF_FFT / 2) {
+            let angle = -2.0 * PI * (k as f32) / (HALF_FFT as f32);
+            tw_re[k] = angle.cos();
+            tw_im[k] = angle.sin();
+        }
+
+        let mut unpack_re = [0.0f32; HALF_FFT / 2];
+        let mut unpack_im = [0.0f32; HALF_FFT / 2];
+        for k in 0..(HALF_FFT / 2) {
+            let angle = -2.0 * PI * (k as f32) / (FFT_SIZE as f32);
+            unpack_re[k] = angle.cos();
+            unpack_im[k] = angle.sin();
+        }
+
+        Self {
+            bit_rev,
+            tw_re,
+            tw_im,
+            unpack_re,
+            unpack_im,
+        }
+    }
+
+    /// Computes forward real-to-complex FFT of `real_in` (length 2048) and writes
+    /// complex bins `0..1024` into `out_re` and `out_im` (each length 1024).
+    fn process(&self, real_in: &[f32; FFT_SIZE], out_re: &mut [f32; HALF_FFT], out_im: &mut [f32; HALF_FFT]) {
+        // Pack x[2k] + i * x[2k+1] in bit-reversed order
+        for k in 0..HALF_FFT {
+            let rev = self.bit_rev[k] as usize;
+            out_re[rev] = real_in[2 * k];
+            out_im[rev] = real_in[2 * k + 1];
+        }
+
+        // Iterative radix-2 DIF/DIT butterflies on N/2 = 1024 complex points
+        let mut half_step = 1usize;
+        while half_step < HALF_FFT {
+            let step = half_step << 1;
+            let tw_stride = HALF_FFT / step;
+            let mut base = 0;
+            while base < HALF_FFT {
+                for j in 0..half_step {
+                    let tw_idx = j * tw_stride;
+                    let wr = self.tw_re[tw_idx];
+                    let wi = self.tw_im[tw_idx];
+                    let u = base + j;
+                    let v = u + half_step;
+                    let vr = out_re[v];
+                    let vi = out_im[v];
+                    let tr = vr * wr - vi * wi;
+                    let ti = vr * wi + vi * wr;
+                    out_re[v] = out_re[u] - tr;
+                    out_im[v] = out_im[u] - ti;
+                    out_re[u] += tr;
+                    out_im[u] += ti;
+                }
+                base += step;
+            }
+            half_step = step;
+        }
+
+        // Unpack N/2 complex DFT into positive bins 0..N/2 of the N-point real DFT
+        let z0_re = out_re[0];
+        let z0_im = out_im[0];
+        out_re[0] = z0_re + z0_im;
+        out_im[0] = 0.0;
+
+        let quarter = HALF_FFT / 2;
+        out_im[quarter] = -out_im[quarter];
+
+        for k in 1..quarter {
+            let nk = HALF_FFT - k;
+            let ar = out_re[k];
+            let ai = out_im[k];
+            let br = out_re[nk];
+            let bi = out_im[nk];
+
+            let even_r = 0.5 * (ar + br);
+            let even_i = 0.5 * (ai - bi);
+            let odd_r = 0.5 * (ai + bi);
+            let odd_i = 0.5 * (br - ar);
+
+            let wr = self.unpack_re[k];
+            let wi = self.unpack_im[k];
+            let tw_odd_r = odd_r * wr - odd_i * wi;
+            let tw_odd_i = odd_r * wi + odd_i * wr;
+
+            out_re[k] = even_r + tw_odd_r;
+            out_im[k] = even_i + tw_odd_i;
+            out_re[nk] = even_r - tw_odd_r;
+            out_im[nk] = -(even_i - tw_odd_i);
+        }
+    }
+}
 const SILENCE_RMS_THRESHOLD: f32 = 0.00178; // -55 dBFS
 const SILENCE_DURATION_SECS: f64 = 8.0;
 const BEAT_COOLDOWN_SECS: f64 = 0.180;
@@ -80,10 +194,12 @@ pub struct AudioAnalyzer {
     ring_pos: usize,
     samples_since_hop: usize,
     hann: [f32; FFT_SIZE],
-    fft: Arc<dyn Fft<f32>>,
-    fft_buf: Vec<Complex<f32>>,
-    mag_buf: Vec<f32>,
-    prev_log_mag: Vec<f32>,
+    fft: RealFft2048,
+    windowed_buf: [f32; FFT_SIZE],
+    fft_re: [f32; HALF_FFT],
+    fft_im: [f32; HALF_FFT],
+    mag_buf: [f32; HALF_FFT],
+    prev_log_mag: [f32; HALF_FFT],
     bass_bins: (usize, usize),
     mid_bins: (usize, usize),
     high_bins: (usize, usize),
@@ -119,11 +235,10 @@ impl AudioAnalyzer {
             *slot = 0.5 * (1.0 - (2.0 * PI * (i as f32) / denom).cos());
         }
 
-        let mut planner = FftPlanner::<f32>::new();
-        let fft = planner.plan_fft_forward(FFT_SIZE);
+        let fft = RealFft2048::new();
 
         let bin_hz = (safe_rate as f32) / (FFT_SIZE as f32);
-        let nyquist_bins = FFT_SIZE / 2;
+        let nyquist_bins = HALF_FFT;
 
         let bass_start = ((30.0 / bin_hz).floor() as usize).clamp(1, nyquist_bins);
         let bass_end = ((250.0 / bin_hz).round() as usize)
@@ -146,9 +261,11 @@ impl AudioAnalyzer {
             samples_since_hop: 0,
             hann,
             fft,
-            fft_buf: vec![Complex::new(0.0, 0.0); FFT_SIZE],
-            mag_buf: vec![0.0; nyquist_bins],
-            prev_log_mag: vec![0.0; nyquist_bins],
+            windowed_buf: [0.0; FFT_SIZE],
+            fft_re: [0.0; HALF_FFT],
+            fft_im: [0.0; HALF_FFT],
+            mag_buf: [0.0; HALF_FFT],
+            prev_log_mag: [0.0; HALF_FFT],
             bass_bins: (bass_start, bass_end),
             mid_bins: (mid_start, mid_end),
             high_bins: (high_start, high_end),
@@ -174,12 +291,30 @@ impl AudioAnalyzer {
         }
     }
 
+    pub fn is_settled_silent(&self) -> bool {
+        self.is_silent
+            && self.energy_smooth < 1e-4
+            && self.beat_value < 1e-4
+            && self.pulse_env < 1e-4
+    }
+
     pub fn push_samples(&mut self, mono: &[f32]) -> Vec<AudioFrame> {
         self.push_samples_at(mono, current_epoch_ms())
     }
 
     pub fn push_samples_at(&mut self, mono: &[f32], capture_epoch_ms: f64) -> Vec<AudioFrame> {
         let mut frames = Vec::with_capacity(mono.len() / self.hop_size + 1);
+        self.push_samples_at_into(mono, capture_epoch_ms, &mut frames);
+        frames
+    }
+
+    pub fn push_samples_at_into(
+        &mut self,
+        mono: &[f32],
+        capture_epoch_ms: f64,
+        frames: &mut Vec<AudioFrame>,
+    ) {
+        frames.clear();
         for &sample in mono {
             let clean = if sample.is_finite() { sample } else { 0.0 };
             self.ring[self.ring_pos] = clean;
@@ -191,7 +326,6 @@ impl AudioAnalyzer {
                 frames.push(self.analyze_hop(capture_epoch_ms));
             }
         }
-        frames
     }
 
     fn analyze_hop(&mut self, capture_epoch_ms: f64) -> AudioFrame {
@@ -199,7 +333,7 @@ impl AudioAnalyzer {
         for i in 0..FFT_SIZE {
             let x = self.ring[(self.ring_pos + i) % FFT_SIZE];
             sum_sq += x * x;
-            self.fft_buf[i] = Complex::new(x * self.hann[i], 0.0);
+            self.windowed_buf[i] = x * self.hann[i];
         }
         let rms = (sum_sq / (FFT_SIZE as f32)).sqrt();
 
@@ -216,27 +350,39 @@ impl AudioAnalyzer {
             self.is_silent = false;
         }
 
-        self.fft.process(&mut self.fft_buf);
+        // Fast-path: once fully settled in silence, skip FFT, spectral flux, and BPM work
+        if rms < SILENCE_RMS_THRESHOLD && self.is_settled_silent() {
+            self.prev_log_mag.fill(0.0);
+            return AudioFrame::zero_silent(capture_epoch_ms);
+        }
+
+        self.fft
+            .process(&self.windowed_buf, &mut self.fft_re, &mut self.fft_im);
 
         let mag_norm = 4.0 / (FFT_SIZE as f32);
-        for (dst, src) in self.mag_buf.iter_mut().zip(self.fft_buf.iter()) {
-            *dst = src.norm() * mag_norm;
+        for k in 0..HALF_FFT {
+            let re = self.fft_re[k];
+            let im = self.fft_im[k];
+            self.mag_buf[k] = (re * re + im * im).sqrt() * mag_norm;
         }
 
         // Parseval band RMS normalized to match sine amplitude regardless of bin count
         let parseval_scale = 1.0 / ((FFT_SIZE as f32) * (0.375f32 / 4.0).sqrt());
-        let band_rms = |range: (usize, usize), spectrum: &[Complex<f32>]| -> f32 {
+        let band_rms = |range: (usize, usize), re: &[f32; HALF_FFT], im: &[f32; HALF_FFT]| -> f32 {
             let (start, end) = range;
             if start >= end {
                 return 0.0;
             }
-            let power: f32 = spectrum[start..end].iter().map(|c| c.norm_sqr()).sum();
+            let mut power = 0.0f32;
+            for k in start..end {
+                power += re[k] * re[k] + im[k] * im[k];
+            }
             power.sqrt() * parseval_scale
         };
 
-        let bass_raw = band_rms(self.bass_bins, &self.fft_buf);
-        let mid_raw = band_rms(self.mid_bins, &self.fft_buf) * 1.15;
-        let high_raw = band_rms(self.high_bins, &self.fft_buf) * 1.45;
+        let bass_raw = band_rms(self.bass_bins, &self.fft_re, &self.fft_im);
+        let mid_raw = band_rms(self.mid_bins, &self.fft_re, &self.fft_im) * 1.15;
+        let high_raw = band_rms(self.high_bins, &self.fft_re, &self.fft_im) * 1.45;
 
         // Rolling peak AGC
         let peak_input = bass_raw.max(mid_raw).max(high_raw);

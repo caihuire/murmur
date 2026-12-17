@@ -71,6 +71,7 @@ pub struct AppConfig {
     pub sensitivity: f32,
     pub silence_behavior: SilenceBehavior,
     pub language: LanguageSetting,
+    pub display_id: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -90,6 +91,7 @@ impl Default for AppConfig {
             sensitivity: 1.0,
             silence_behavior: SilenceBehavior::Fade,
             language: LanguageSetting::Auto,
+            display_id: None,
         }
     }
 }
@@ -325,6 +327,7 @@ mod tests {
             sensitivity: 1.75,
             silence_behavior: SilenceBehavior::Glide,
             language: LanguageSetting::ZhCn,
+            display_id: Some(r"\\.\DISPLAY2".to_string()),
         };
         save_to(&path, &cfg).expect("save_to should succeed");
         let loaded = load_from(&path);
@@ -379,10 +382,12 @@ mod tests {
             sensitivity: 2.5,
             silence_behavior: SilenceBehavior::Glide,
             language: LanguageSetting::ZhTw,
+            display_id: Some(r"\\.\DISPLAY2".to_string()),
         };
         let val = serde_json::to_value(&full).unwrap();
         let obj = val.as_object().unwrap();
-        assert_eq!(obj.len(), 14);
+        assert_eq!(obj.len(), 15);
+        assert_eq!(obj.get("displayId").unwrap(), r"\\.\DISPLAY2");
         assert_eq!(obj.get("language").unwrap(), "zh-TW");
         assert_eq!(obj.get("stageTheme").unwrap(), "dusk-marsh");
         assert_eq!(obj.get("paused").unwrap(), true);

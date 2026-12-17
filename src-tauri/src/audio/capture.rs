@@ -108,7 +108,7 @@ pub fn start_audio_thread(app: AppHandle, status_state: Arc<Mutex<AudioStatus>>)
 mod win {
     use super::{classify_wave_format_parts, WAVE_FORMAT_EXTENSIBLE_TAG};
     use crate::audio::analysis::{AudioAnalyzer, AudioFrame};
-    use crate::audio::format::{decode_to_mono_f32, Decimator, SampleFormat};
+    use crate::audio::format::{decode_to_mono_f32_into, Decimator, SampleFormat};
     use crate::audio::{AudioState, AudioStatus};
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -132,7 +132,7 @@ mod win {
         COINIT_MULTITHREADED, STGM_READ,
     };
     use windows::Win32::System::Threading::{
-        CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+        CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
     };
     use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 
@@ -298,7 +298,7 @@ mod win {
         next_status: AudioStatus,
     ) {
         let silent_frame = AudioFrame::zero_silent_now();
-        let _ = app.emit("audio-frame", &silent_frame);
+        let _ = app.emit_to("overlay", "audio-frame", &silent_frame);
         publish_status(app, status_state, last_status, next_status);
     }
 
@@ -308,24 +308,36 @@ mod win {
         last_status: &mut Option<AudioStatus>,
         device_name: &str,
         frames: &[AudioFrame],
+        last_emitted_silent: &mut bool,
     ) {
         for frame in frames {
-            let _ = app.emit("audio-frame", frame);
+            let fully_silent = frame.is_silent && frame.energy < 0.001 && frame.beat < 0.001;
+            if !(fully_silent && *last_emitted_silent) {
+                let _ = app.emit_to("overlay", "audio-frame", frame);
+                *last_emitted_silent = fully_silent;
+            }
             let next_state = if frame.is_silent {
                 AudioState::Silent
             } else {
                 AudioState::Listening
             };
-            publish_status(
-                app,
-                status_state,
-                last_status,
-                AudioStatus {
-                    state: next_state,
-                    device_name: Some(device_name.to_string()),
-                    detail: None,
-                },
-            );
+            let status_unchanged = last_status.as_ref().is_some_and(|prev| {
+                prev.state == next_state
+                    && prev.detail.is_none()
+                    && prev.device_name.as_deref() == Some(device_name)
+            });
+            if !status_unchanged {
+                publish_status(
+                    app,
+                    status_state,
+                    last_status,
+                    AudioStatus {
+                        state: next_state,
+                        device_name: Some(device_name.to_string()),
+                        detail: None,
+                    },
+                );
+            }
         }
     }
 
@@ -490,9 +502,12 @@ mod win {
         };
         let mut decimator = Decimator::new(session.sample_rate);
         let mut analyzer = AudioAnalyzer::new(decimator.effective_sample_rate());
+        let mut mono_buf = Vec::<f32>::with_capacity(4096);
         let mut decimated_buf = Vec::<f32>::with_capacity(4096);
         let mut silent_input_buf = Vec::<f32>::with_capacity(2048);
+        let mut frames_buf = Vec::<AudioFrame>::with_capacity(8);
         let mut last_activity = Instant::now();
+        let mut last_emitted_silent = false;
 
         let wait_handles = [audio_ready_event, device_change_event];
 
@@ -501,7 +516,15 @@ mod win {
                 return LoopExit::DeviceChanged;
             }
 
-            let wait_res: WAIT_EVENT = unsafe { WaitForMultipleObjects(&wait_handles, false, 20) };
+            // Once settled in silence with no WASAPI packets, sleep indefinitely until
+            // Windows signals audio_ready_event or device_change_event (0 CPU wakeups/sec).
+            let wait_timeout = if analyzer.is_settled_silent() && last_emitted_silent {
+                INFINITE
+            } else {
+                20
+            };
+            let wait_res: WAIT_EVENT =
+                unsafe { WaitForMultipleObjects(&wait_handles, false, wait_timeout) };
             if device_changed.load(Ordering::Acquire) || wait_res.0 == WAIT_OBJECT_0.0 + 1 {
                 return LoopExit::DeviceChanged;
             }
@@ -564,9 +587,8 @@ mod win {
                             .saturating_mul(session.channels)
                             .saturating_mul(sample_bytes);
                         let bytes = unsafe { std::slice::from_raw_parts(data_ptr, byte_len) };
-                        let mono =
-                            decode_to_mono_f32(bytes, session.channels, session.sample_fmt);
-                        decimator.push(&mono, &mut decimated_buf);
+                        decode_to_mono_f32_into(bytes, session.channels, session.sample_fmt, &mut mono_buf);
+                        decimator.push(&mono_buf, &mut decimated_buf);
                     }
                 }
 
@@ -580,20 +602,21 @@ mod win {
                 }
 
                 if !decimated_buf.is_empty() {
-                    let frames = analyzer.push_samples_at(&decimated_buf, capture_epoch_ms);
+                    analyzer.push_samples_at_into(&decimated_buf, capture_epoch_ms, &mut frames_buf);
                     emit_analyzed_frames(
                         app,
                         status_state,
                         last_status,
                         &session.device_name,
-                        &frames,
+                        &frames_buf,
+                        &mut last_emitted_silent,
                     );
                 }
             }
 
             if drained_any {
                 last_activity = Instant::now();
-            } else {
+            } else if !(analyzer.is_settled_silent() && last_emitted_silent) {
                 // Idle loopback: WASAPI sends no packets when no audio stream is playing.
                 // Feed elapsed silent zeros through Decimator -> AudioAnalyzer so the 8.0s
                 // sample-time silence detector transitions deterministically.
@@ -608,14 +631,18 @@ mod win {
                         decimated_buf.clear();
                         decimator.push(&silent_input_buf[..capped_count], &mut decimated_buf);
                         if !decimated_buf.is_empty() {
-                            let frames =
-                                analyzer.push_samples_at(&decimated_buf, current_epoch_ms());
+                            analyzer.push_samples_at_into(
+                                &decimated_buf,
+                                current_epoch_ms(),
+                                &mut frames_buf,
+                            );
                             emit_analyzed_frames(
                                 app,
                                 status_state,
                                 last_status,
                                 &session.device_name,
-                                &frames,
+                                &frames_buf,
+                                &mut last_emitted_silent,
                             );
                         }
                     }

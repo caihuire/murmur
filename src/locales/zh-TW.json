@@ -41,6 +41,8 @@
   "layer.topmost": "置頂",
   "layer.stage": "場景",
   "settings.stageTheme": "場景主題",
+  "settings.display": "顯示螢幕",
+  "settings.displayPrimary": "主螢幕",
   "settings.cursorReact": "游標互動",
   "settings.hud": "畫面資訊",
   "settings.language": "語言",

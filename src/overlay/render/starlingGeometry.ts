@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import { createVertexAttr, MeshGeometry } from './gl.ts';
 
 export interface StarlingGeometryStats {
   vertexCount: number;
@@ -18,7 +18,7 @@ export interface StarlingGeometryStats {
  * - aWingSide: -1.0 (left wing), 0.0 (body/tail), +1.0 (right wing)
  * - aWingChord: 0.0 (trailing edge) -> 1.0 (leading edge), 0.5 for body/tail
  */
-export function createStarlingGeometry(): THREE.BufferGeometry {
+export function createStarlingGeometry(): MeshGeometry {
   const positions: number[] = [];
   const wingSpan: number[] = [];
   const wingSide: number[] = [];
@@ -238,14 +238,13 @@ export function createStarlingGeometry(): THREE.BufferGeometry {
   buildWing(-1);
   buildWing(1);
 
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('aWingSpan', new THREE.Float32BufferAttribute(wingSpan, 1));
-  geometry.setAttribute('aWingSide', new THREE.Float32BufferAttribute(wingSide, 1));
-  geometry.setAttribute('aWingChord', new THREE.Float32BufferAttribute(wingChord, 1));
+  const geometry = new MeshGeometry();
+  geometry.setAttribute('position', createVertexAttr(positions, 3));
+  geometry.setAttribute('aWingSpan', createVertexAttr(wingSpan, 1));
+  geometry.setAttribute('aWingSide', createVertexAttr(wingSide, 1));
+  geometry.setAttribute('aWingChord', createVertexAttr(wingChord, 1));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  geometry.computeBoundingSphere();
 
   return geometry;
 }
@@ -256,7 +255,7 @@ export function createStarlingGeometry(): THREE.BufferGeometry {
  * Uses the exact same vertex attributes (aWingSpan, aWingSide, aWingChord) so the
  * 2-segment wing-flex vertex shader drives it seamlessly.
  */
-export function createCompactStarlingGeometry(): THREE.BufferGeometry {
+export function createCompactStarlingGeometry(): MeshGeometry {
   const positions: number[] = [];
   const wingSpan: number[] = [];
   const wingSide: number[] = [];
@@ -327,14 +326,13 @@ export function createCompactStarlingGeometry(): THREE.BufferGeometry {
   buildWing(-1);
   buildWing(1);
 
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('aWingSpan', new THREE.Float32BufferAttribute(wingSpan, 1));
-  geometry.setAttribute('aWingSide', new THREE.Float32BufferAttribute(wingSide, 1));
-  geometry.setAttribute('aWingChord', new THREE.Float32BufferAttribute(wingChord, 1));
+  const geometry = new MeshGeometry();
+  geometry.setAttribute('position', createVertexAttr(positions, 3));
+  geometry.setAttribute('aWingSpan', createVertexAttr(wingSpan, 1));
+  geometry.setAttribute('aWingSide', createVertexAttr(wingSide, 1));
+  geometry.setAttribute('aWingChord', createVertexAttr(wingChord, 1));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  geometry.computeBoundingSphere();
 
   return geometry;
 }

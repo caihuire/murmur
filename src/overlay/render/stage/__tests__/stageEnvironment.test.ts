@@ -1,6 +1,8 @@
-import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { mat4Identity, PerspectiveCam, projectWorldPoint } from '../../gl.ts';
 import { Y_WATER, Z_WATER_FAR } from '../stageConstants.ts';
+import { bakeLandscapeLut, LANDSCAPE_LUT_WIDTH } from '../landscapeLut.ts';
+import { getStageTheme } from '../stageThemes.ts';
 import {
   computeHorizonScreenY,
   computeTextureMatrix,
@@ -10,12 +12,11 @@ import {
 
 describe('stageEnvironment math', () => {
   it('mirrors reflection camera across Y_WATER and matches aspect/fov', () => {
-    const mainCam = new THREE.PerspectiveCamera(45, 16 / 9, 0.5, 600);
-    mainCam.position.set(0, 2, 128);
+    const mainCam = new PerspectiveCam(45, 16 / 9, 0.5, 600);
+    mainCam.setPosition(0, 2, 128);
     mainCam.lookAt(0, 0, 0);
-    mainCam.updateMatrixWorld();
 
-    const reflCam = new THREE.PerspectiveCamera(45, 1, 0.5, 600);
+    const reflCam = new PerspectiveCam(45, 1, 0.5, 600);
     syncReflectionCamera(mainCam, reflCam, Y_WATER);
 
     expect(reflCam.position.x).toBeCloseTo(0, 5);
@@ -26,53 +27,64 @@ describe('stageEnvironment math', () => {
   });
 
   it('projects a water-plane reflection point to the exact UV of the mirrored bird', () => {
-    const mainCam = new THREE.PerspectiveCamera(45, 16 / 9, 0.5, 600);
-    mainCam.position.set(0, 2, 128);
+    const mainCam = new PerspectiveCam(45, 16 / 9, 0.5, 600);
+    mainCam.setPosition(0, 2, 128);
     mainCam.lookAt(0, 0, 0);
-    mainCam.updateMatrixWorld();
 
-    const reflCam = new THREE.PerspectiveCamera(45, 16 / 9, 0.5, 600);
+    const reflCam = new PerspectiveCam(45, 16 / 9, 0.5, 600);
     syncReflectionCamera(mainCam, reflCam, Y_WATER);
 
-    const texMat = new THREE.Matrix4();
+    const texMat = mat4Identity();
     computeTextureMatrix(reflCam, texMat);
 
-    // Bird at B = (10, -2, 0). Mirrored image below water is B' = (10, 2 * Y_WATER - (-2), 0) = (10, -42, 0).
-    // Intersect the MAIN camera's ray (mainCam -> B') with the water plane y = Y_WATER to test true optical reflection.
-    const bird = new THREE.Vector3(10, -2, 0);
-    const mirroredBird = new THREE.Vector3(bird.x, 2 * Y_WATER - bird.y, bird.z);
-    const t = (Y_WATER - mainCam.position.y) / (mirroredBird.y - mainCam.position.y);
-    const waterPoint = new THREE.Vector3().lerpVectors(mainCam.position, mirroredBird, t);
-    expect(waterPoint.y).toBeCloseTo(Y_WATER, 5);
+    // Bird at B = (10, -2, 0). Mirrored image below water is B' = (10, 2 * Y_WATER - (-2), 0).
+    // Intersect the MAIN camera's ray (mainCam -> B') with y = Y_WATER to test true optical reflection.
+    const birdX = 10;
+    const birdY = -2;
+    const birdZ = 0;
+    const mirroredY = 2 * Y_WATER - birdY;
+    const t = (Y_WATER - mainCam.position.y) / (mirroredY - mainCam.position.y);
+    const wx = mainCam.position.x + (birdX - mainCam.position.x) * t;
+    const wy = mainCam.position.y + (mirroredY - mainCam.position.y) * t;
+    const wz = mainCam.position.z + (birdZ - mainCam.position.z) * t;
+    expect(wy).toBeCloseTo(Y_WATER, 5);
 
     // Expected UV of bird as rendered by reflCam
-    const birdNdc = bird.clone().project(reflCam);
+    const birdNdc = projectWorldPoint(
+      birdX,
+      birdY,
+      birdZ,
+      reflCam.viewMatrix,
+      reflCam.projectionMatrix,
+      { x: 0, y: 0, z: 0 },
+    );
     const expectedU = birdNdc.x * 0.5 + 0.5;
     const expectedV = birdNdc.y * 0.5 + 0.5;
 
     // Projective UV of waterPoint via textureMatrix
-    const p4 = new THREE.Vector4(waterPoint.x, waterPoint.y, waterPoint.z, 1.0).applyMatrix4(texMat);
-    const actualU = p4.x / p4.w;
-    const actualV = p4.y / p4.w;
+    const px = texMat[0] * wx + texMat[4] * wy + texMat[8] * wz + texMat[12];
+    const py = texMat[1] * wx + texMat[5] * wy + texMat[9] * wz + texMat[13];
+    const pw = texMat[3] * wx + texMat[7] * wy + texMat[11] * wz + texMat[15];
+    const actualU = px / pw;
+    const actualV = py / pw;
 
     expect(actualU).toBeCloseTo(expectedU, 5);
     expect(actualV).toBeCloseTo(expectedV, 5);
   });
 
   it('computes dynamic uHorizonScreenY cleanly inside (0.05, 0.95) matching water far edge', () => {
-    const mainCam = new THREE.PerspectiveCamera(45, 16 / 9, 0.5, 600);
-    mainCam.position.set(0, 2, 128);
+    const mainCam = new PerspectiveCam(45, 16 / 9, 0.5, 600);
+    mainCam.setPosition(0, 2, 128);
     mainCam.lookAt(0, 0, 0);
-    mainCam.updateMatrixWorld();
 
-    const scratch = new THREE.Vector3();
+    const scratch = { x: 0, y: 0, z: 0 };
     const horizonY = computeHorizonScreenY(mainCam, Y_WATER, Z_WATER_FAR, scratch);
     expect(horizonY).toBeGreaterThan(0.3);
     expect(horizonY).toBeLessThan(0.5);
 
     // Narrower FOV shifts horizon downward in screen space
     mainCam.fov = 30;
-    mainCam.updateProjectionMatrix();
+    mainCam.updateProjection();
     const narrowHorizonY = computeHorizonScreenY(mainCam, Y_WATER, Z_WATER_FAR, scratch);
     expect(narrowHorizonY).toBeLessThan(horizonY);
   });
@@ -91,5 +103,36 @@ describe('stageEnvironment math', () => {
     env.deactivate();
     expect(env.isActive()).toBe(false);
     env.dispose();
+  });
+
+  it('pre-bakes finite, non-negative 1D landscape LUT profiles for deciduous and conifer themes', () => {
+    const out = new Float32Array(LANDSCAPE_LUT_WIDTH * 4);
+    for (const themeId of ['dusk-marsh', 'twilight-lake', 'golden-estuary'] as const) {
+      const palette = getStageTheme(themeId);
+      bakeLandscapeLut(palette, 16 / 9, out, LANDSCAPE_LUT_WIDTH);
+      let maxFar = 0;
+      let maxMid = 0;
+      let maxSpit = 0;
+      for (let i = 0; i < LANDSCAPE_LUT_WIDTH; i++) {
+        const o = i * 4;
+        const farH = out[o];
+        const midH = out[o + 1];
+        const spitH = out[o + 2];
+        expect(Number.isFinite(farH)).toBe(true);
+        expect(Number.isFinite(midH)).toBe(true);
+        expect(Number.isFinite(spitH)).toBe(true);
+        expect(farH).toBeGreaterThanOrEqual(0);
+        expect(midH).toBeGreaterThanOrEqual(0);
+        expect(spitH).toBeGreaterThanOrEqual(0);
+        expect(farH).toBeLessThan(0.5);
+        expect(midH).toBeLessThan(0.5);
+        if (farH > maxFar) maxFar = farH;
+        if (midH > maxMid) maxMid = midH;
+        if (spitH > maxSpit) maxSpit = spitH;
+      }
+      expect(maxFar).toBeGreaterThan(0.02);
+      expect(maxMid).toBeGreaterThan(0.02);
+      expect(maxSpit).toBeGreaterThan(0.005);
+    }
   });
 });

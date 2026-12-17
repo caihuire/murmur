@@ -28,6 +28,9 @@ export class SpatialHash3D {
 
   private readonly cellHead: Int32Array;
   private readonly cellCount: Uint16Array;
+  private readonly dirtyCells: Int32Array;
+  private dirtyCount = 0;
+  private dirtyOverflow = false;
   private readonly next: Int32Array;
   private readonly px: Float32Array;
   private readonly py: Float32Array;
@@ -50,6 +53,7 @@ export class SpatialHash3D {
     this.cellHead = new Int32Array(tableSize);
     this.cellHead.fill(-1);
     this.cellCount = new Uint16Array(tableSize);
+    this.dirtyCells = new Int32Array(Math.min(tableSize, Math.max(64, maxEntities)));
     this.next = new Int32Array(maxEntities);
     this.next.fill(-1);
 
@@ -63,8 +67,22 @@ export class SpatialHash3D {
   }
 
   public clear(): void {
-    this.cellHead.fill(-1);
-    this.cellCount.fill(0);
+    const head = this.cellHead;
+    const count = this.cellCount;
+    if (this.dirtyOverflow) {
+      head.fill(-1);
+      count.fill(0);
+      this.dirtyOverflow = false;
+    } else {
+      const dirty = this.dirtyCells;
+      const n = this.dirtyCount;
+      for (let i = 0; i < n; i++) {
+        const h = dirty[i];
+        head[h] = -1;
+        count[h] = 0;
+      }
+    }
+    this.dirtyCount = 0;
     this.lastCandidatesInspected = 0;
   }
 
@@ -94,7 +112,15 @@ export class SpatialHash3D {
       (Math.imul(cx, 73856093) ^ Math.imul(cy, 19349663) ^ Math.imul(cz, 83492791)) &
       this.tableMask;
 
-    this.next[id] = this.cellHead[hash];
+    const prevHead = this.cellHead[hash];
+    if (prevHead === -1) {
+      if (this.dirtyCount < this.dirtyCells.length) {
+        this.dirtyCells[this.dirtyCount++] = hash;
+      } else {
+        this.dirtyOverflow = true;
+      }
+    }
+    this.next[id] = prevHead;
     this.cellHead[hash] = id;
     if (this.cellCount[hash] < 65535) {
       this.cellCount[hash] += 1;

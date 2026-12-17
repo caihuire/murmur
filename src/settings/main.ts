@@ -1,7 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { type Locale, detectSystemLocale, resolveLocale, setLocale, t } from '../shared/i18n.ts';
-import { type AppConfig, type AudioStatus, DEFAULT_CONFIG, clampConfig } from '../shared/types.ts';
+import {
+  type AppConfig,
+  type AudioStatus,
+  type DisplayInfo,
+  DEFAULT_CONFIG,
+  clampConfig,
+} from '../shared/types.ts';
 
 type SegmentedKey =
   | 'visualMode'
@@ -39,6 +45,9 @@ const statusDetail = getEl<HTMLSpanElement>('status-detail');
 
 const starlingTintRow = getEl<HTMLDivElement>('starling-tint-row');
 const stageThemeRow = getEl<HTMLDivElement>('stage-theme-row');
+const displayRow = getEl<HTMLDivElement>('display-row');
+const displayMap = getEl<HTMLDivElement>('display-map');
+const displayMeta = getEl<HTMLSpanElement>('display-meta');
 
 const opacitySlider = getEl<HTMLInputElement>('opacity-slider');
 const opacityValue = getEl<HTMLSpanElement>('opacity-value');
@@ -62,6 +71,103 @@ let needsResend = false;
 let hasLocalEdit = false;
 let systemLocale: Locale = 'en';
 let lastAudioStatus: AudioStatus = { state: 'no_device', deviceName: null, detail: null };
+let availableDisplays: DisplayInfo[] = [];
+
+function resolveActiveDisplayId(displays: DisplayInfo[], configuredId: string | null): string | null {
+  if (configuredId && displays.some((d) => d.id === configuredId)) {
+    return configuredId;
+  }
+  const primary = displays.find((d) => d.isPrimary) ?? displays[0];
+  return primary ? primary.id : null;
+}
+
+function renderDisplayMap(): void {
+  if (availableDisplays.length <= 1) {
+    displayRow.hidden = true;
+    return;
+  }
+
+  displayRow.hidden = false;
+  const activeId = resolveActiveDisplayId(availableDisplays, currentConfig.displayId);
+  const activeDisplay = availableDisplays.find((d) => d.id === activeId);
+  if (activeDisplay) {
+    const suffix = activeDisplay.isPrimary ? ` · ${t('settings.displayPrimary')}` : '';
+    displayMeta.textContent = `${activeDisplay.index} · ${activeDisplay.width}×${activeDisplay.height}${suffix}`;
+  } else {
+    displayMeta.textContent = '';
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const d of availableDisplays) {
+    if (d.x < minX) minX = d.x;
+    if (d.y < minY) minY = d.y;
+    if (d.x + d.width > maxX) maxX = d.x + d.width;
+    if (d.y + d.height > maxY) maxY = d.y + d.height;
+  }
+
+  const totalW = Math.max(1, maxX - minX);
+  const totalH = Math.max(1, maxY - minY);
+  const mapW = displayMap.clientWidth || 290;
+  const mapH = displayMap.clientHeight || 56;
+  const pad = 6;
+  const availW = Math.max(20, mapW - pad * 2);
+  const availH = Math.max(20, mapH - pad * 2);
+  const scale = Math.min(availW / totalW, availH / totalH);
+  const offsetX = pad + (availW - totalW * scale) * 0.5;
+  const offsetY = pad + (availH - totalH * scale) * 0.5;
+  const gap = 2;
+
+  displayMap.innerHTML = '';
+  for (const d of availableDisplays) {
+    const left = offsetX + (d.x - minX) * scale + gap * 0.5;
+    const top = offsetY + (d.y - minY) * scale + gap * 0.5;
+    const width = Math.max(22, d.width * scale - gap);
+    const height = Math.max(18, d.height * scale - gap);
+    const isSelected = d.id === activeId;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'display-tile';
+    btn.setAttribute('aria-pressed', String(isSelected));
+    btn.style.left = `${left.toFixed(1)}px`;
+    btn.style.top = `${top.toFixed(1)}px`;
+    btn.style.width = `${width.toFixed(1)}px`;
+    btn.style.height = `${height.toFixed(1)}px`;
+
+    const primarySuffix = d.isPrimary ? ` (${t('settings.displayPrimary')})` : '';
+    btn.title = `${t('settings.display')} ${d.index} — ${d.width}×${d.height}${primarySuffix}`;
+
+    const num = document.createElement('span');
+    num.className = 'display-tile-num';
+    num.textContent = String(d.index);
+    btn.appendChild(num);
+
+    if (width >= 54 && height >= 30) {
+      const res = document.createElement('span');
+      res.className = 'display-tile-res';
+      res.textContent = `${d.width}×${d.height}`;
+      btn.appendChild(res);
+    }
+
+    if (d.isPrimary) {
+      const star = document.createElement('span');
+      star.className = 'display-tile-primary';
+      star.textContent = '★';
+      star.setAttribute('aria-hidden', 'true');
+      btn.appendChild(star);
+    }
+
+    btn.addEventListener('click', () => {
+      if (d.id === activeId) return;
+      commitConfig({ ...currentConfig, displayId: d.id }, true);
+    });
+
+    displayMap.appendChild(btn);
+  }
+}
 
 function setSliderFill(slider: HTMLInputElement, value: number, min: number, max: number): void {
   const pct = max > min ? ((value - min) / (max - min)) * 100 : 0;
@@ -124,6 +230,8 @@ function renderConfig(cfg: AppConfig): void {
   sensitivitySlider.value = String(cfg.sensitivity);
   sensitivityValue.textContent = formatSensitivity(cfg.sensitivity);
   setSliderFill(sensitivitySlider, cfg.sensitivity, 0.3, 2.5);
+
+  renderDisplayMap();
 }
 
 /** Translates the one status detail Rust produces in prose; OS error text stays as-is. */
@@ -297,13 +405,19 @@ async function init(): Promise<void> {
   }
 
   try {
-    const [initialConfig, initialStatus] = await Promise.all([
+    const [initialConfig, initialStatus, displays] = await Promise.all([
       invoke<AppConfig>('get_config'),
       invoke<AudioStatus>('get_audio_status'),
+      invoke<DisplayInfo[]>('get_displays'),
     ]);
+    if (Array.isArray(displays)) {
+      availableDisplays = displays;
+    }
     if (!hasLocalEdit && initialConfig) {
       currentConfig = clampConfig(initialConfig);
       renderConfig(currentConfig);
+    } else {
+      renderDisplayMap();
     }
     if (initialStatus) {
       renderAudioStatus(initialStatus);
@@ -311,6 +425,16 @@ async function init(): Promise<void> {
   } catch {
     // Non-Tauri browser preview fallback
   }
+  window.addEventListener('focus', () => {
+    void invoke<DisplayInfo[]>('get_displays')
+      .then((displays) => {
+        if (Array.isArray(displays)) {
+          availableDisplays = displays;
+          renderDisplayMap();
+        }
+      })
+      .catch(() => {});
+  });
 }
 
 void init();

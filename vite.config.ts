@@ -13,8 +13,13 @@ export default defineConfig({
       ignored: ['**/src-tauri/**'],
     },
   },
+  esbuild: {
+    legalComments: 'none',
+    pure: ['console.debug'],
+  },
   build: {
     target: 'es2022',
+    minify: 'esbuild',
     rollupOptions: {
       input: {
         overlay: resolve(rootDir, 'index.html'),

@@ -1,19 +1,24 @@
 use crate::apply_config_update;
 use crate::config::{AppConfig, LayerSetting, VisualMode};
 use crate::i18n::{t, Locale};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, Monitor, PhysicalPosition, Position, Rect, WebviewWindow, WindowEvent, Wry,
+    AppHandle, Manager, Monitor, PhysicalPosition, Position, Rect, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent, Wry,
 };
 
 const POPOVER_LOGICAL_WIDTH: f64 = 320.0;
 const POPOVER_LOGICAL_HEIGHT: f64 = 689.0;
+const POPOVER_DISPLAY_MAP_EXTRA_HEIGHT: f64 = 84.0;
 const POPOVER_LOGICAL_MARGIN: f64 = 10.0;
 const BLUR_DISMISS_SUPPRESS_MS: u64 = 300;
+const SHOW_BLUR_GRACE_MS: u64 = 450;
+const SETTINGS_IDLE_DESTROY_SECS: u64 = 15;
 
 pub const MENU_ID_PAUSE_RESUME: &str = "pause_resume";
 pub const MENU_ID_TOGGLE_MODE: &str = "toggle_mode";
@@ -52,6 +57,8 @@ impl TrayMenuState {
 #[derive(Default)]
 struct PopoverBlurState {
     last_hidden_from_blur: Mutex<Option<Instant>>,
+    last_shown_at: Mutex<Option<Instant>>,
+    visibility_gen: AtomicU64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,29 +216,98 @@ fn position_settings_window(settings: &WebviewWindow, tray_rect: Option<&Rect>) 
     let _ = settings.set_position(Position::Physical(PhysicalPosition::new(x, y)));
 }
 
+fn schedule_idle_destroy(app: &AppHandle) {
+    let Some(blur_state) = app.try_state::<PopoverBlurState>() else {
+        return;
+    };
+    let gen = blur_state.visibility_gen.fetch_add(1, Ordering::AcqRel) + 1;
+    let app_handle = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("settings-idle-reap".to_string())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_secs(SETTINGS_IDLE_DESTROY_SECS));
+            let still_same_gen = app_handle
+                .try_state::<PopoverBlurState>()
+                .map(|s| s.visibility_gen.load(Ordering::Acquire) == gen)
+                .unwrap_or(false);
+            if still_same_gen {
+                if let Some(settings) = app_handle.get_webview_window("settings") {
+                    if !settings.is_visible().unwrap_or(false) {
+                        let _ = settings.destroy();
+                    }
+                }
+            }
+        });
+}
+
+fn ensure_settings_window(app: &AppHandle) -> Option<WebviewWindow> {
+    if let Some(existing) = app.get_webview_window("settings") {
+        return Some(existing);
+    }
+
+    let title = app
+        .try_state::<Mutex<AppConfig>>()
+        .and_then(|s| s.lock().ok().map(|cfg| crate::effective_locale(app, &cfg)))
+        .map(|locale| t(locale, "window.settingsTitle"))
+        .unwrap_or_else(|| "Murmur Settings".to_string());
+
+    let popover_height = if crate::window::overlay::list_displays().len() > 1 {
+        POPOVER_LOGICAL_HEIGHT + POPOVER_DISPLAY_MAP_EXTRA_HEIGHT
+    } else {
+        POPOVER_LOGICAL_HEIGHT
+    };
+
+    let window = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
+        .title(title)
+        .inner_size(POPOVER_LOGICAL_WIDTH, popover_height)
+        .transparent(true)
+        .decorations(false)
+        .shadow(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .visible(false)
+        .build()
+        .ok()?;
+
+    attach_settings_events_to_window(app, &window);
+    Some(window)
+}
+
 pub(crate) fn show_settings_popover(app: &AppHandle, tray_rect: Option<&Rect>) {
-    if tray_rect.is_none() {
-        if let Some(blur_state) = app.try_state::<PopoverBlurState>() {
+    if let Some(blur_state) = app.try_state::<PopoverBlurState>() {
+        blur_state.visibility_gen.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut shown) = blur_state.last_shown_at.lock() {
+            *shown = Some(Instant::now());
+        }
+        if tray_rect.is_none() {
             if let Ok(mut guard) = blur_state.last_hidden_from_blur.lock() {
                 *guard = None;
             }
         }
     }
-    if let Some(settings) = app.get_webview_window("settings") {
+    if let Some(settings) = ensure_settings_window(app) {
         position_settings_window(&settings, tray_rect);
         let _ = settings.show();
+        #[cfg(windows)]
+        if let Ok(hwnd) = settings.hwnd() {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(
+                    windows::Win32::Foundation::HWND(hwnd.0),
+                );
+            }
+        }
         let _ = settings.set_focus();
     }
 }
 
 fn toggle_settings_popover(app: &AppHandle, tray_rect: &Rect) {
-    let Some(settings) = app.get_webview_window("settings") else {
-        return;
-    };
-
-    if settings.is_visible().unwrap_or(false) {
-        let _ = settings.hide();
-        return;
+    if let Some(settings) = app.get_webview_window("settings") {
+        if settings.is_visible().unwrap_or(false) {
+            let _ = settings.hide();
+            schedule_idle_destroy(app);
+            return;
+        }
     }
 
     if let Some(blur_state) = app.try_state::<PopoverBlurState>() {
@@ -247,29 +323,42 @@ fn toggle_settings_popover(app: &AppHandle, tray_rect: &Rect) {
     show_settings_popover(app, Some(tray_rect));
 }
 
-pub fn attach_settings_window_events(app: &AppHandle) {
-    let Some(settings) = app.get_webview_window("settings") else {
-        return;
-    };
+fn attach_settings_events_to_window(app: &AppHandle, settings: &WebviewWindow) {
     let app_handle = app.clone();
     let settings_window = settings.clone();
     settings.on_window_event(move |event| match event {
         WindowEvent::Focused(false) => {
             if settings_window.is_visible().unwrap_or(false) {
                 if let Some(blur_state) = app_handle.try_state::<PopoverBlurState>() {
+                    // Ignore transient focus loss right after showing/creating the WebView2 window.
+                    if let Ok(shown) = blur_state.last_shown_at.lock() {
+                        if let Some(t) = *shown {
+                            if t.elapsed() < Duration::from_millis(SHOW_BLUR_GRACE_MS) {
+                                return;
+                            }
+                        }
+                    }
                     if let Ok(mut guard) = blur_state.last_hidden_from_blur.lock() {
                         *guard = Some(Instant::now());
                     }
                 }
                 let _ = settings_window.hide();
+                schedule_idle_destroy(&app_handle);
             }
         }
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             let _ = settings_window.hide();
+            schedule_idle_destroy(&app_handle);
         }
         _ => {}
     });
+}
+
+pub fn attach_settings_window_events(app: &AppHandle) {
+    if let Some(settings) = app.get_webview_window("settings") {
+        attach_settings_events_to_window(app, &settings);
+    }
 }
 
 fn toggle_config_field(app: &AppHandle, mutator: impl FnOnce(&mut AppConfig)) {
@@ -348,8 +437,7 @@ pub fn setup_tray(
         quit: quit_item,
     });
 
-    let tray_icon =
-        Image::from_bytes(include_bytes!("../../icons/icon.png")).expect("load tray icon");
+    let tray_icon = Image::new(include_bytes!("../../icons/tray-32x32.rgba"), 32, 32);
 
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(tray_icon)

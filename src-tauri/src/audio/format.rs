@@ -8,8 +8,20 @@ pub enum SampleFormat {
 }
 
 pub fn decode_to_mono_f32(bytes: &[u8], channels: usize, fmt: SampleFormat) -> Vec<f32> {
+    let mut out = Vec::new();
+    decode_to_mono_f32_into(bytes, channels, fmt, &mut out);
+    out
+}
+
+pub fn decode_to_mono_f32_into(
+    bytes: &[u8],
+    channels: usize,
+    fmt: SampleFormat,
+    out: &mut Vec<f32>,
+) {
+    out.clear();
     if channels == 0 {
-        return Vec::new();
+        return;
     }
 
     let sample_bytes = match fmt {
@@ -19,14 +31,14 @@ pub fn decode_to_mono_f32(bytes: &[u8], channels: usize, fmt: SampleFormat) -> V
     };
 
     let Some(frame_bytes) = channels.checked_mul(sample_bytes) else {
-        return Vec::new();
+        return;
     };
     if frame_bytes == 0 || bytes.len() < frame_bytes {
-        return Vec::new();
+        return;
     }
 
     let inv_channels = 1.0f32 / (channels as f32);
-    let mut out = Vec::with_capacity(bytes.len() / frame_bytes);
+    out.reserve(bytes.len() / frame_bytes);
 
     match fmt {
         SampleFormat::Float32 => {
@@ -82,8 +94,6 @@ pub fn decode_to_mono_f32(bytes: &[u8], channels: usize, fmt: SampleFormat) -> V
             }
         }
     }
-
-    out
 }
 
 const FIR_TAPS: usize = 31;

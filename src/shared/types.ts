@@ -27,6 +27,16 @@ export interface CursorState {
   active: boolean;  // true when cursor is inside the overlay monitor bounds
 }
 
+export interface DisplayInfo {
+  id: string;
+  index: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  isPrimary: boolean;
+}
+
 export type LayerModeSetting = 'desktop' | 'topmost' | 'stage';
 export type StageTheme = 'dusk-marsh' | 'twilight-lake' | 'golden-estuary' | 'random';
 
@@ -47,6 +57,7 @@ export interface AppConfig {
   sensitivity: number;                // 0.3..2.5
   silenceBehavior: 'fade' | 'glide';
   language: LanguageSetting;          // 'auto' follows the Windows display language
+  displayId: string | null;           // null = primary display
 }
 
 export const DEFAULT_CONFIG: AppConfig = {
@@ -64,6 +75,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   sensitivity: 1.0,
   silenceBehavior: 'fade',
   language: 'auto',
+  displayId: null,
 };
 
 function clampLayerMode(value: unknown): LayerModeSetting {
@@ -122,5 +134,9 @@ export function clampConfig(cfg: Partial<AppConfig>): AppConfig {
     sensitivity,
     silenceBehavior: cfg.silenceBehavior === 'glide' ? 'glide' : 'fade',
     language: isLanguageSetting(cfg.language) ? cfg.language : DEFAULT_CONFIG.language,
+    displayId:
+      typeof cfg.displayId === 'string' && cfg.displayId.trim().length > 0
+        ? cfg.displayId.trim()
+        : null,
   };
 }

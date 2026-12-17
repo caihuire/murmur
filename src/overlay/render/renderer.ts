@@ -1,6 +1,12 @@
-import * as THREE from 'three';
 import { type AppConfig, type AudioFrame, DEFAULT_CONFIG } from '../../shared/types.ts';
 import type { FlockSimulation } from '../sim/flock.ts';
+import {
+  compileProgram,
+  getUniformLocations,
+  mat4Identity,
+  type MeshGeometry,
+  PerspectiveCam,
+} from './gl.ts';
 import {
   createCompactStarlingGeometry,
   createStarlingGeometry,
@@ -10,6 +16,47 @@ import { StageEnvironment } from './stage/stageEnvironment.ts';
 import { StageThemeSelector } from './stage/stageThemes.ts';
 
 export const MAX_BIRDS = 12000;
+
+const FLOCK_VERT_PREFIX = `precision highp float;
+#define USE_INSTANCING
+attribute vec3 position;
+attribute vec3 normal;
+attribute mat4 instanceMatrix;
+uniform mat4 modelMatrix;
+uniform mat4 viewMatrix;
+uniform mat4 projectionMatrix;
+uniform vec3 cameraPosition;
+`;
+
+const FLOCK_FRAG_PREFIX = `precision highp float;
+`;
+
+const FLOCK_UNIFORMS = [
+  'modelMatrix',
+  'viewMatrix',
+  'projectionMatrix',
+  'cameraPosition',
+  'uVisualMode',
+  'uTint',
+  'uOpacity',
+  'uVisibility',
+  'uBass',
+  'uMid',
+  'uHigh',
+  'uBeat',
+  'uArousal',
+  'uValence',
+  'uTime',
+  'uClipWaterY',
+  'uStageTint',
+  'uStageTintStrength',
+] as const;
+
+interface FlockVaoBundle {
+  vao: WebGLVertexArrayObject;
+  buffers: WebGLBuffer[];
+  indexCount: number;
+}
 
 /**
  * Writes column-major 4x4 instance matrices directly into `outMatrices`
@@ -113,141 +160,210 @@ export function writeInstanceMatrices(
 }
 
 export class MurmurationRenderer {
-  private readonly renderer: THREE.WebGLRenderer;
-  private readonly scene: THREE.Scene;
-  private readonly camera: THREE.PerspectiveCamera;
-  private readonly detailedGeometry: THREE.BufferGeometry;
-  private readonly compactGeometry: THREE.BufferGeometry;
-  private readonly material: THREE.ShaderMaterial;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly gl: WebGL2RenderingContext;
+  private readonly camera: PerspectiveCam;
+  private readonly identityMat = mat4Identity();
+
+  private readonly program: WebGLProgram;
+  private readonly locs: Record<string, WebGLUniformLocation | null>;
   private readonly uniforms: MurmurationUniforms;
-  private readonly mesh: THREE.InstancedMesh;
-  private readonly stageEnv: StageEnvironment;
+  private readonly detailedBundle: FlockVaoBundle;
+  private readonly compactBundle: FlockVaoBundle;
+  private activeBundle: FlockVaoBundle;
+
+  private readonly matrixBuf: WebGLBuffer;
+  private readonly flapBuf: WebGLBuffer;
+  private readonly glideBuf: WebGLBuffer;
+  private readonly alphaBuf: WebGLBuffer;
+  private readonly bandBuf: WebGLBuffer;
+  private readonly seedBuf: WebGLBuffer;
+
+  private readonly instanceMatrices = new Float32Array(MAX_BIRDS * 16);
+  private readonly flapArray = new Float32Array(MAX_BIRDS);
+  private readonly glideArray = new Float32Array(MAX_BIRDS);
+  private readonly birdAlphaArray = new Float32Array(MAX_BIRDS).fill(1.0);
+  private readonly bandArray = new Float32Array(MAX_BIRDS);
+  private readonly seedArray = new Float32Array(MAX_BIRDS);
+
+  private readonly stageEnv = new StageEnvironment();
   private readonly themeSelector = new StageThemeSelector();
-
-  private readonly flapArray: Float32Array;
-  private readonly glideArray: Float32Array;
-  private readonly birdAlphaArray: Float32Array;
-  private readonly bandArray: Float32Array;
-  private readonly seedArray: Float32Array;
-
-  private readonly flapAttr: THREE.InstancedBufferAttribute;
-  private readonly glideAttr: THREE.InstancedBufferAttribute;
-  private readonly birdAlphaAttr: THREE.InstancedBufferAttribute;
-  private readonly bandAttr: THREE.InstancedBufferAttribute;
-  private readonly seedAttr: THREE.InstancedBufferAttribute;
 
   private config: AppConfig;
   private syncedSim: FlockSimulation | null = null;
+  private activeCount = 0;
+  private depthWrite = true;
+  private clearAlpha = 0;
+  private viewportW = 1;
+  private viewportH = 1;
   private elapsedSec = 0;
 
+  private readonly boundDrawFlock: (cam: PerspectiveCam, forceCompact?: boolean) => void;
+
   constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
     this.config = { ...DEFAULT_CONFIG };
 
-    this.renderer = new THREE.WebGLRenderer({
-      canvas,
+    const gl = canvas.getContext('webgl2', {
       alpha: true,
       antialias: false,
+      depth: true,
       stencil: false,
       premultipliedAlpha: true,
       powerPreference: 'low-power',
     });
-    this.renderer.setClearColor(0x000000, 0);
-    // Keep native 1x CSS pixel ratio to minimize full-screen transparent framebuffer & DWM bandwidth
-    this.renderer.setPixelRatio(1);
+    if (!gl) {
+      throw new Error('WebGL2 context unavailable');
+    }
+    this.gl = gl;
 
     const width = Math.max(1, window.innerWidth);
     const height = Math.max(1, window.innerHeight);
-    this.renderer.setSize(width, height, false);
+    this.viewportW = width;
+    this.viewportH = height;
+    canvas.width = width;
+    canvas.height = height;
 
-    this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(45, width / height, 0.5, 600);
-    this.camera.position.set(0, 2, 128);
+    this.camera = new PerspectiveCam(45, width / height, 0.5, 600);
+    this.camera.setPosition(0, 2, 128);
     this.camera.lookAt(0, 0, 0);
 
-    this.detailedGeometry = createStarlingGeometry();
-    this.compactGeometry = createCompactStarlingGeometry();
+    const matDesc = createMurmurationMaterial();
+    this.uniforms = matDesc.uniforms;
+    this.program = compileProgram(
+      gl,
+      matDesc.vertexShader,
+      matDesc.fragmentShader,
+      FLOCK_VERT_PREFIX,
+      FLOCK_FRAG_PREFIX,
+    );
+    this.locs = getUniformLocations(gl, this.program, FLOCK_UNIFORMS);
 
-    this.flapArray = new Float32Array(MAX_BIRDS);
-    this.glideArray = new Float32Array(MAX_BIRDS);
-    this.birdAlphaArray = new Float32Array(MAX_BIRDS).fill(1.0);
-    this.bandArray = new Float32Array(MAX_BIRDS);
-    this.seedArray = new Float32Array(MAX_BIRDS);
+    // Allocate shared instanced VBOs once
+    const makeDynBuf = (data: Float32Array, usage: number): WebGLBuffer => {
+      const b = gl.createBuffer();
+      if (!b) throw new Error('Failed to create WebGL buffer');
+      gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.bufferData(gl.ARRAY_BUFFER, data, usage);
+      return b;
+    };
 
-    this.flapAttr = new THREE.InstancedBufferAttribute(this.flapArray, 1);
-    this.flapAttr.setUsage(THREE.DynamicDrawUsage);
-    this.glideAttr = new THREE.InstancedBufferAttribute(this.glideArray, 1);
-    this.glideAttr.setUsage(THREE.DynamicDrawUsage);
-    this.birdAlphaAttr = new THREE.InstancedBufferAttribute(this.birdAlphaArray, 1);
-    this.birdAlphaAttr.setUsage(THREE.DynamicDrawUsage);
-    this.bandAttr = new THREE.InstancedBufferAttribute(this.bandArray, 1);
-    this.seedAttr = new THREE.InstancedBufferAttribute(this.seedArray, 1);
+    this.matrixBuf = makeDynBuf(this.instanceMatrices, gl.DYNAMIC_DRAW);
+    this.flapBuf = makeDynBuf(this.flapArray, gl.DYNAMIC_DRAW);
+    this.glideBuf = makeDynBuf(this.glideArray, gl.DYNAMIC_DRAW);
+    this.alphaBuf = makeDynBuf(this.birdAlphaArray, gl.DYNAMIC_DRAW);
+    this.bandBuf = makeDynBuf(this.bandArray, gl.STATIC_DRAW);
+    this.seedBuf = makeDynBuf(this.seedArray, gl.STATIC_DRAW);
 
-    for (const geom of [this.detailedGeometry, this.compactGeometry]) {
-      geom.setAttribute('aFlapPhase', this.flapAttr);
-      geom.setAttribute('aGlideBlend', this.glideAttr);
-      geom.setAttribute('aBirdAlpha', this.birdAlphaAttr);
-      geom.setAttribute('aBandIndex', this.bandAttr);
-      geom.setAttribute('aSeed', this.seedAttr);
+    const detailedGeom = createStarlingGeometry();
+    const compactGeom = createCompactStarlingGeometry();
+    this.detailedBundle = this.buildFlockVao(detailedGeom);
+    this.compactBundle = this.buildFlockVao(compactGeom);
+    detailedGeom.dispose();
+    compactGeom.dispose();
+    this.activeBundle = this.compactBundle;
+
+    this.boundDrawFlock = (cam: PerspectiveCam, forceCompact = false) =>
+      this.drawFlock(cam, forceCompact);
+    this.updateConfig(this.config);
+  }
+
+  private buildFlockVao(geom: MeshGeometry): FlockVaoBundle {
+    const gl = this.gl;
+    const vao = gl.createVertexArray();
+    if (!vao) throw new Error('Failed to create flock VAO');
+    gl.bindVertexArray(vao);
+
+    const buffers: WebGLBuffer[] = [];
+    for (const [name, attr] of geom.entries()) {
+      const loc = gl.getAttribLocation(this.program, name);
+      if (loc < 0) continue;
+      const buf = gl.createBuffer();
+      if (!buf) throw new Error(`Failed to create buffer for ${name}`);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, attr.array, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, attr.itemSize, gl.FLOAT, false, 0, 0);
+      buffers.push(buf);
     }
 
-    this.material = createMurmurationMaterial();
-    this.uniforms = this.material.uniforms as MurmurationUniforms;
+    const idx = geom.getIndex();
+    if (!idx) throw new Error('Starling geometry missing index buffer');
+    const idxBuf = gl.createBuffer();
+    if (!idxBuf) throw new Error('Failed to create index buffer');
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx.array, gl.STATIC_DRAW);
+    buffers.push(idxBuf);
 
-    this.mesh = new THREE.InstancedMesh(this.compactGeometry, this.material, MAX_BIRDS);
-    this.mesh.frustumCulled = false;
-    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.scene.add(this.mesh);
+    // Bind instanced matrix (4 vec4 columns)
+    const matLoc = gl.getAttribLocation(this.program, 'instanceMatrix');
+    if (matLoc >= 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.matrixBuf);
+      for (let c = 0; c < 4; c++) {
+        gl.enableVertexAttribArray(matLoc + c);
+        gl.vertexAttribPointer(matLoc + c, 4, gl.FLOAT, false, 64, c * 16);
+        gl.vertexAttribDivisor(matLoc + c, 1);
+      }
+    }
 
-    this.stageEnv = new StageEnvironment();
-    this.updateConfig(this.config);
+    const bindInstFloat = (buf: WebGLBuffer, name: string): void => {
+      const loc = gl.getAttribLocation(this.program, name);
+      if (loc < 0) return;
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 1, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribDivisor(loc, 1);
+    };
+
+    bindInstFloat(this.flapBuf, 'aFlapPhase');
+    bindInstFloat(this.glideBuf, 'aGlideBlend');
+    bindInstFloat(this.alphaBuf, 'aBirdAlpha');
+    bindInstFloat(this.bandBuf, 'aBandIndex');
+    bindInstFloat(this.seedBuf, 'aSeed');
+
+    gl.bindVertexArray(null);
+    return { vao, buffers, indexCount: idx.count };
   }
 
   public updateConfig(cfg: AppConfig): void {
     this.config = { ...cfg };
 
     const clampedCount = Math.min(MAX_BIRDS, Math.max(1, Math.round(cfg.flockSize)));
-    if (cfg.dynamicFlockSize) {
-      this.mesh.count = Math.min(this.mesh.count, clampedCount);
-    } else {
-      this.mesh.count = clampedCount;
-    }
+    this.activeCount = cfg.dynamicFlockSize
+      ? Math.min(this.activeCount, clampedCount)
+      : clampedCount;
 
-    // Switch LOD based on configured flockSize/birdScale (not dynamic activeCount)
-    // so WebGL VAOs never churn mid-song.
     const useCompact = cfg.flockSize > 2500 || cfg.birdScale <= 0.65;
-    const targetGeom = useCompact ? this.compactGeometry : this.detailedGeometry;
-    if (this.mesh.geometry !== targetGeom) {
-      this.mesh.geometry = targetGeom;
-    }
+    this.activeBundle = useCompact ? this.compactBundle : this.detailedBundle;
 
     const isLuminous = cfg.visualMode === 'luminous';
     this.uniforms.uVisualMode.value = isLuminous ? 1.0 : 0.0;
     this.uniforms.uTint.value = cfg.starlingTint === 'light' ? 1.0 : 0.0;
     this.uniforms.uOpacity.value = Math.min(1.0, Math.max(0.2, cfg.opacity));
-    this.material.depthWrite = !isLuminous;
+    this.depthWrite = !isLuminous;
 
     const isStage = cfg.layerMode === 'stage';
     this.stageEnv.setPalette(this.themeSelector.update(cfg.stageTheme, isStage));
     if (isStage) {
-      this.stageEnv.activate(window.innerWidth, window.innerHeight);
-      this.renderer.setClearColor(0x000000, 1);
+      this.stageEnv.activate(this.viewportW, this.viewportH);
+      this.clearAlpha = 1;
     } else {
       if (this.stageEnv.isActive()) {
         this.stageEnv.deactivate();
       }
       this.uniforms.uClipWaterY.value = -9999.0;
       this.uniforms.uStageTintStrength.value = 0.0;
-      this.renderer.setClearColor(0x000000, 0);
+      this.clearAlpha = 0;
     }
   }
 
   private syncFlockBuffers(sim: FlockSimulation, audio: AudioFrame): number {
+    const gl = this.gl;
     const activeCount = Math.min(MAX_BIRDS, sim.count, Math.round(this.config.flockSize));
+    this.activeCount = activeCount;
     if (activeCount <= 0) {
-      this.mesh.count = 0;
       return 0;
     }
-    this.mesh.count = activeCount;
 
     if (this.syncedSim !== sim) {
       const nStatic = Math.min(MAX_BIRDS, sim.maxBirds);
@@ -257,19 +373,20 @@ export class MurmurationRenderer {
         this.bandArray[i] = srcBand[i];
         this.seedArray[i] = srcSeed[i];
       }
-      this.bandAttr.needsUpdate = true;
-      this.seedAttr.needsUpdate = true;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.bandBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.bandArray);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.seedBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.seedArray);
       this.syncedSim = sim;
     }
 
-    const matrixArray = this.mesh.instanceMatrix.array as Float32Array;
     writeInstanceMatrices(
       activeCount,
       sim.pos,
       sim.vel,
       sim.bank,
       sim.seed,
-      matrixArray,
+      this.instanceMatrices,
       this.config.birdScale,
     );
 
@@ -290,22 +407,18 @@ export class MurmurationRenderer {
       }
     }
 
-    this.mesh.instanceMatrix.clearUpdateRanges();
-    this.mesh.instanceMatrix.addUpdateRange(0, activeCount * 16);
-    this.mesh.instanceMatrix.needsUpdate = true;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.matrixBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.instanceMatrices.subarray(0, activeCount * 16));
 
-    this.flapAttr.clearUpdateRanges();
-    this.flapAttr.addUpdateRange(0, activeCount);
-    this.flapAttr.needsUpdate = true;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.flapBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, dstFlap.subarray(0, activeCount));
 
-    this.glideAttr.clearUpdateRanges();
-    this.glideAttr.addUpdateRange(0, activeCount);
-    this.glideAttr.needsUpdate = true;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.glideBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, dstGlide.subarray(0, activeCount));
 
     if (alphaChanged) {
-      this.birdAlphaAttr.clearUpdateRanges();
-      this.birdAlphaAttr.addUpdateRange(0, activeCount);
-      this.birdAlphaAttr.needsUpdate = true;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.alphaBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, dstAlpha.subarray(0, activeCount));
     }
 
     this.uniforms.uVisibility.value = Math.min(1.0, Math.max(0.0, sim.visibilityAlpha));
@@ -318,6 +431,52 @@ export class MurmurationRenderer {
     return activeCount;
   }
 
+  private drawFlock(cam: PerspectiveCam, forceCompact = false): void {
+    if (this.activeCount <= 0) return;
+    const gl = this.gl;
+    const u = this.uniforms;
+    const l = this.locs;
+    const bundle = forceCompact ? this.compactBundle : this.activeBundle;
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(this.depthWrite);
+    gl.disable(gl.CULL_FACE);
+    gl.enable(gl.BLEND);
+    // Premultiplied alpha blending (matches Three.js premultipliedAlpha: true + NormalBlending)
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+    gl.useProgram(this.program);
+    gl.uniformMatrix4fv(l.modelMatrix, false, this.identityMat);
+    gl.uniformMatrix4fv(l.viewMatrix, false, cam.viewMatrix);
+    gl.uniformMatrix4fv(l.projectionMatrix, false, cam.projectionMatrix);
+    gl.uniform3f(l.cameraPosition, cam.position.x, cam.position.y, cam.position.z);
+
+    gl.uniform1f(l.uVisualMode, u.uVisualMode.value);
+    gl.uniform1f(l.uTint, u.uTint.value);
+    gl.uniform1f(l.uOpacity, u.uOpacity.value);
+    gl.uniform1f(l.uVisibility, u.uVisibility.value);
+    gl.uniform1f(l.uBass, u.uBass.value);
+    gl.uniform1f(l.uMid, u.uMid.value);
+    gl.uniform1f(l.uHigh, u.uHigh.value);
+    gl.uniform1f(l.uBeat, u.uBeat.value);
+    gl.uniform1f(l.uArousal, u.uArousal.value);
+    gl.uniform1f(l.uValence, u.uValence.value);
+    gl.uniform1f(l.uTime, u.uTime.value);
+    gl.uniform1f(l.uClipWaterY, u.uClipWaterY.value);
+    gl.uniform3f(l.uStageTint, u.uStageTint.value[0], u.uStageTint.value[1], u.uStageTint.value[2]);
+    gl.uniform1f(l.uStageTintStrength, u.uStageTintStrength.value);
+
+    gl.bindVertexArray(bundle.vao);
+    gl.drawElementsInstanced(
+      gl.TRIANGLES,
+      bundle.indexCount,
+      gl.UNSIGNED_SHORT,
+      0,
+      this.activeCount,
+    );
+    gl.bindVertexArray(null);
+  }
+
   public render(sim: FlockSimulation, audio: AudioFrame, dt = 1 / 60): void {
     const activeCount = this.syncFlockBuffers(sim, audio);
     this.elapsedSec += dt;
@@ -325,10 +484,12 @@ export class MurmurationRenderer {
 
     if (this.config.layerMode === 'stage') {
       this.stageEnv.renderStage(
-        this.renderer,
+        this.gl,
+        this.viewportW,
+        this.viewportH,
         this.camera,
-        this.scene,
-        this.mesh,
+        this.boundDrawFlock,
+        activeCount,
         this.uniforms,
         sim,
         audio,
@@ -343,18 +504,27 @@ export class MurmurationRenderer {
       this.clear();
       return;
     }
-    this.renderer.render(this.scene, this.camera);
+
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.viewportW, this.viewportH);
+    gl.depthMask(true);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    this.drawFlock(this.camera);
   }
 
   public renderStaticStage(sim: FlockSimulation, audio: AudioFrame): void {
     if (this.config.layerMode !== 'stage') return;
-    this.syncFlockBuffers(sim, audio);
+    const activeCount = this.syncFlockBuffers(sim, audio);
     this.uniforms.uTime.value = this.elapsedSec;
     this.stageEnv.renderStage(
-      this.renderer,
+      this.gl,
+      this.viewportW,
+      this.viewportH,
       this.camera,
-      this.scene,
-      this.mesh,
+      this.boundDrawFlock,
+      activeCount,
       this.uniforms,
       sim,
       audio,
@@ -373,24 +543,38 @@ export class MurmurationRenderer {
   }
 
   public clear(): void {
-    this.renderer.clear(true, true, false);
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.viewportW, this.viewportH);
+    gl.depthMask(true);
+    gl.clearColor(0, 0, 0, this.clearAlpha);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   }
 
   public resize(w: number, h: number): void {
     if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return;
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(1);
-    this.renderer.setSize(w, h, false);
-    this.stageEnv.resize(w, h);
+    this.viewportW = Math.round(w);
+    this.viewportH = Math.round(h);
+    this.canvas.width = this.viewportW;
+    this.canvas.height = this.viewportH;
+    this.camera.aspect = this.viewportW / this.viewportH;
+    this.camera.updateProjection();
+    this.stageEnv.resize(this.viewportW, this.viewportH);
   }
 
   public dispose(): void {
-    this.detailedGeometry.dispose();
-    this.compactGeometry.dispose();
-    this.material.dispose();
-    this.mesh.dispose();
+    const gl = this.gl;
+    for (const bundle of [this.detailedBundle, this.compactBundle]) {
+      gl.deleteVertexArray(bundle.vao);
+      for (const b of bundle.buffers) gl.deleteBuffer(b);
+    }
+    gl.deleteBuffer(this.matrixBuf);
+    gl.deleteBuffer(this.flapBuf);
+    gl.deleteBuffer(this.glideBuf);
+    gl.deleteBuffer(this.alphaBuf);
+    gl.deleteBuffer(this.bandBuf);
+    gl.deleteBuffer(this.seedBuf);
+    gl.deleteProgram(this.program);
     this.stageEnv.dispose();
-    this.renderer.dispose();
   }
 }

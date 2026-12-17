@@ -8,11 +8,12 @@ use audio::AudioStatus;
 use config::{AppConfig, LayerSetting, StageTheme, VisualMode};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use window::overlay::{
-    configure_overlay_window, get_cursor_ndc, is_fullscreen_app_active, set_layer_mode, LayerMode,
+    configure_overlay_window, get_cursor_ndc, is_fullscreen_app_active, list_displays,
+    set_layer_mode, set_target_display, store_target_display_id, DisplayInfo, LayerMode,
 };
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -24,6 +25,22 @@ struct CursorPayload {
 }
 
 pub struct OcclusionState(pub Arc<AtomicBool>);
+
+/// Shared condition variable to wake background poll threads only when config or occlusion changes.
+pub struct RuntimeWake(pub Arc<(Mutex<u64>, Condvar)>);
+
+impl RuntimeWake {
+    pub fn new() -> Self {
+        Self(Arc::new((Mutex::new(0), Condvar::new())))
+    }
+
+    pub fn notify_all(&self) {
+        if let Ok(mut guard) = self.0 .0.lock() {
+            *guard = guard.wrapping_add(1);
+            self.0 .1.notify_all();
+        }
+    }
+}
 
 /// The Windows display language mapped to a supported UI locale, detected once at startup.
 pub struct SystemLocale(pub i18n::Locale);
@@ -78,17 +95,26 @@ pub(crate) fn apply_config_update(app: &AppHandle, mut next: AppConfig) -> Resul
         get_last_overlay_layer(app)
     };
 
-    let prev_layer = {
+    let (prev_layer, prev_display) = {
         let state = app.state::<Mutex<AppConfig>>();
         let guard = state
             .lock()
             .map_err(|_| "failed to lock AppConfig state".to_string())?;
-        guard.layer_mode
+        (guard.layer_mode, guard.display_id.clone())
     };
 
     if prev_layer != next.layer_mode {
+        store_target_display_id(next.display_id.as_deref());
         if let Some(overlay) = app.get_webview_window("overlay") {
             set_layer_mode(&overlay, layer_setting_to_mode(next.layer_mode))?;
+        }
+    } else if prev_display != next.display_id {
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            set_target_display(
+                &overlay,
+                next.display_id.as_deref(),
+                layer_setting_to_mode(next.layer_mode),
+            )?;
         }
     }
 
@@ -112,12 +138,18 @@ pub(crate) fn apply_config_update(app: &AppHandle, mut next: AppConfig) -> Resul
         *guard = next.clone();
     }
 
-    if next.layer_mode != LayerSetting::Desktop {
+    if next.layer_mode == LayerSetting::Topmost
+        || (next.layer_mode == LayerSetting::Stage && prev_layer != LayerSetting::Stage)
+    {
         if let Some(occlusion) = app.try_state::<OcclusionState>() {
             if occlusion.0.swap(false, Ordering::SeqCst) {
-                let _ = app.emit("occlusion-changed", false);
+                let _ = app.emit_to("overlay", "occlusion-changed", false);
             }
         }
+    }
+
+    if let Some(wake) = app.try_state::<RuntimeWake>() {
+        wake.notify_all();
     }
 
     sync_native_locale(app, &next);
@@ -191,6 +223,11 @@ fn exit_stage(app: AppHandle) -> Result<AppConfig, String> {
 }
 
 #[tauri::command]
+fn get_displays() -> Vec<DisplayInfo> {
+    list_displays()
+}
+
+#[tauri::command]
 fn get_audio_status(status_state: State<'_, Arc<Mutex<AudioStatus>>>) -> AudioStatus {
     status_state
         .lock()
@@ -198,23 +235,32 @@ fn get_audio_status(status_state: State<'_, Arc<Mutex<AudioStatus>>>) -> AudioSt
         .unwrap_or_default()
 }
 
-fn start_occlusion_poll_thread(app: AppHandle, overlay_hwnd: isize, occlusion: Arc<AtomicBool>) {
+fn start_occlusion_poll_thread(
+    app: AppHandle,
+    overlay_hwnd: isize,
+    occlusion: Arc<AtomicBool>,
+    wake: Arc<(Mutex<u64>, Condvar)>,
+) {
     let _ = std::thread::Builder::new()
         .name("occlusion-poll".to_string())
         .spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(1));
-
-            let layer_mode = app
+            let (paused, layer_mode) = app
                 .state::<Mutex<AppConfig>>()
                 .lock()
-                .map(|guard| guard.layer_mode)
-                .unwrap_or(LayerSetting::Desktop);
+                .map(|guard| (guard.paused, guard.layer_mode))
+                .unwrap_or((false, LayerSetting::Desktop));
 
-            let detected = if layer_mode == LayerSetting::Desktop {
-                is_fullscreen_app_active(overlay_hwnd)
-            } else {
-                false
-            };
+            // Park with zero CPU wakeups when paused or in Topmost layer mode
+            if paused || !matches!(layer_mode, LayerSetting::Desktop | LayerSetting::Stage) {
+                if let Ok(guard) = wake.0.lock() {
+                    drop(wake.1.wait(guard));
+                }
+                continue;
+            }
+
+            if let Ok(guard) = wake.0.lock() {
+                let _ = wake.1.wait_timeout(guard, Duration::from_millis(1500));
+            }
 
             let current_layer = app
                 .state::<Mutex<AppConfig>>()
@@ -222,20 +268,30 @@ fn start_occlusion_poll_thread(app: AppHandle, overlay_hwnd: isize, occlusion: A
                 .map(|guard| guard.layer_mode)
                 .unwrap_or(LayerSetting::Desktop);
 
-            let next_occluded = if current_layer == LayerSetting::Desktop {
-                detected
-            } else {
-                false
-            };
+            let next_occluded =
+                if matches!(current_layer, LayerSetting::Desktop | LayerSetting::Stage) {
+                    is_fullscreen_app_active(overlay_hwnd)
+                } else {
+                    false
+                };
 
             let prev = occlusion.swap(next_occluded, Ordering::SeqCst);
             if prev != next_occluded {
-                let _ = app.emit("occlusion-changed", next_occluded);
+                let _ = app.emit_to("overlay", "occlusion-changed", next_occluded);
+                if let Ok(mut g) = wake.0.lock() {
+                    *g = g.wrapping_add(1);
+                    wake.1.notify_all();
+                }
             }
         });
 }
 
-fn start_cursor_poll_thread(app: AppHandle, overlay_hwnd: isize, occlusion: Arc<AtomicBool>) {
+fn start_cursor_poll_thread(
+    app: AppHandle,
+    overlay_hwnd: isize,
+    occlusion: Arc<AtomicBool>,
+    wake: Arc<(Mutex<u64>, Condvar)>,
+) {
     let _ = std::thread::Builder::new()
         .name("cursor-poll".to_string())
         .spawn(move || {
@@ -244,34 +300,19 @@ fn start_cursor_poll_thread(app: AppHandle, overlay_hwnd: isize, occlusion: Arc<
             let mut last_active = false;
 
             loop {
-                std::thread::sleep(Duration::from_millis(33));
-
-                if occlusion.load(Ordering::Relaxed) {
-                    if last_active {
-                        last_active = false;
-                        let _ = app.emit(
-                            "cursor-move",
-                            CursorPayload {
-                                nx: last_nx,
-                                ny: last_ny,
-                                active: false,
-                            },
-                        );
-                    }
-                    continue;
-                }
-
+                let is_occluded = occlusion.load(Ordering::Relaxed);
                 let (paused, enabled, layer_mode) = app
                     .state::<Mutex<AppConfig>>()
                     .lock()
                     .map(|guard| (guard.paused, guard.cursor_interact, guard.layer_mode))
                     .unwrap_or((false, true, LayerSetting::Desktop));
 
-                // Stage receives native DOM pointer events directly; no IPC cursor polling.
-                if layer_mode == LayerSetting::Stage {
+                // Stage receives native DOM pointer events directly; park with zero wakeups when inactive
+                if is_occluded || paused || !enabled || layer_mode == LayerSetting::Stage {
                     if last_active {
                         last_active = false;
-                        let _ = app.emit(
+                        let _ = app.emit_to(
+                            "overlay",
                             "cursor-move",
                             CursorPayload {
                                 nx: last_nx,
@@ -279,24 +320,14 @@ fn start_cursor_poll_thread(app: AppHandle, overlay_hwnd: isize, occlusion: Arc<
                                 active: false,
                             },
                         );
+                    }
+                    if let Ok(guard) = wake.0.lock() {
+                        drop(wake.1.wait(guard));
                     }
                     continue;
                 }
 
-                if paused || !enabled {
-                    if last_active {
-                        last_active = false;
-                        let _ = app.emit(
-                            "cursor-move",
-                            CursorPayload {
-                                nx: last_nx,
-                                ny: last_ny,
-                                active: false,
-                            },
-                        );
-                    }
-                    continue;
-                }
+                std::thread::sleep(Duration::from_millis(33));
 
                 match get_cursor_ndc(overlay_hwnd) {
                     Some((nx, ny)) => {
@@ -306,7 +337,8 @@ fn start_cursor_poll_thread(app: AppHandle, overlay_hwnd: isize, occlusion: Arc<
                             last_nx = nx;
                             last_ny = ny;
                             last_active = true;
-                            let _ = app.emit(
+                            let _ = app.emit_to(
+                                "overlay",
                                 "cursor-move",
                                 CursorPayload {
                                     nx,
@@ -319,7 +351,8 @@ fn start_cursor_poll_thread(app: AppHandle, overlay_hwnd: isize, occlusion: Arc<
                     None => {
                         if last_active {
                             last_active = false;
-                            let _ = app.emit(
+                            let _ = app.emit_to(
+                                "overlay",
                                 "cursor-move",
                                 CursorPayload {
                                     nx: last_nx,
@@ -348,12 +381,16 @@ pub fn run() {
             let occlusion_flag = Arc::new(AtomicBool::new(false));
             app.manage(OcclusionState(Arc::clone(&occlusion_flag)));
 
+            let runtime_wake = RuntimeWake::new();
+            let wake_handle = Arc::clone(&runtime_wake.0);
+            app.manage(runtime_wake);
+
             let audio_status = Arc::new(Mutex::new(AudioStatus::default()));
             app.manage(Arc::clone(&audio_status));
             audio::start_audio_thread(app.handle().clone(), Arc::clone(&audio_status));
 
             let overlay = app.get_webview_window("overlay").expect("overlay window");
-            configure_overlay_window(&overlay, initial_layer)
+            configure_overlay_window(&overlay, initial_layer, initial_config.display_id.as_deref())
                 .expect("configure overlay window");
 
             #[cfg(windows)]
@@ -369,14 +406,21 @@ pub fn run() {
                 app.handle().clone(),
                 overlay_hwnd,
                 Arc::clone(&occlusion_flag),
+                Arc::clone(&wake_handle),
             );
-            start_cursor_poll_thread(app.handle().clone(), overlay_hwnd, occlusion_flag);
+            start_cursor_poll_thread(
+                app.handle().clone(),
+                overlay_hwnd,
+                occlusion_flag,
+                wake_handle,
+            );
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
             get_system_locale,
+            get_displays,
             update_config,
             get_audio_status,
             set_stage_theme,

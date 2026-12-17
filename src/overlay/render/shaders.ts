@@ -1,21 +1,21 @@
-import * as THREE from 'three';
+import type { RgbColor, ShaderDesc, UniformSlot } from './gl.ts';
 
 export interface MurmurationUniforms {
-  [uniform: string]: THREE.IUniform<unknown>;
-  uVisualMode: THREE.IUniform<number>;
-  uTint: THREE.IUniform<number>;
-  uOpacity: THREE.IUniform<number>;
-  uVisibility: THREE.IUniform<number>;
-  uBass: THREE.IUniform<number>;
-  uMid: THREE.IUniform<number>;
-  uHigh: THREE.IUniform<number>;
-  uBeat: THREE.IUniform<number>;
-  uArousal: THREE.IUniform<number>;
-  uValence: THREE.IUniform<number>;
-  uTime: THREE.IUniform<number>;
-  uClipWaterY: THREE.IUniform<number>;
-  uStageTint: THREE.IUniform<THREE.Color>;
-  uStageTintStrength: THREE.IUniform<number>;
+  [uniform: string]: UniformSlot<unknown>;
+  uVisualMode: UniformSlot<number>;
+  uTint: UniformSlot<number>;
+  uOpacity: UniformSlot<number>;
+  uVisibility: UniformSlot<number>;
+  uBass: UniformSlot<number>;
+  uMid: UniformSlot<number>;
+  uHigh: UniformSlot<number>;
+  uBeat: UniformSlot<number>;
+  uArousal: UniformSlot<number>;
+  uValence: UniformSlot<number>;
+  uTime: UniformSlot<number>;
+  uClipWaterY: UniformSlot<number>;
+  uStageTint: UniformSlot<RgbColor>;
+  uStageTintStrength: UniformSlot<number>;
 }
 
 export const VERTEX_SHADER = /* glsl */ `
@@ -232,7 +232,7 @@ void main() {
 }
 `;
 
-export function createMurmurationMaterial(): THREE.ShaderMaterial {
+export function createMurmurationMaterial(): ShaderDesc & { uniforms: MurmurationUniforms } {
   const uniforms: MurmurationUniforms = {
     uVisualMode: { value: 0.0 },
     uTint: { value: 0.0 },
@@ -246,19 +246,21 @@ export function createMurmurationMaterial(): THREE.ShaderMaterial {
     uValence: { value: 0.5 },
     uTime: { value: 0.0 },
     uClipWaterY: { value: -9999.0 },
-    uStageTint: { value: new THREE.Color(0.98, 0.72, 0.54) },
+    uStageTint: { value: [0.98, 0.72, 0.54] },
     uStageTintStrength: { value: 0.0 },
   };
 
-  return new THREE.ShaderMaterial({
+  return {
     uniforms,
     vertexShader: VERTEX_SHADER,
     fragmentShader: FRAGMENT_SHADER,
     transparent: true,
     premultipliedAlpha: true,
-    side: THREE.DoubleSide,
+    doubleSided: true,
     depthTest: true,
     depthWrite: true,
-    blending: THREE.NormalBlending,
-  });
+    dispose() {
+      // No CPU resources to free
+    },
+  };
 }

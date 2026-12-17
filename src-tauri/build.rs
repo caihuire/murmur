@@ -5,6 +5,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "get_config",
             "get_system_locale",
+            "get_displays",
             "update_config",
             "get_audio_status",
             "set_stage_theme",

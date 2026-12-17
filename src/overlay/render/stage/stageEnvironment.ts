@@ -1,9 +1,20 @@
-import * as THREE from 'three';
 import type { AudioFrame, StageTheme } from '../../../shared/types.ts';
 import type { FlockSimulation } from '../../sim/flock.ts';
-import type { MurmurationUniforms } from '../shaders.ts';
-import { MAX_WAKES, Y_WATER, Z_WATER_FAR, Z_WATER_NEAR } from './stageConstants.ts';
 import {
+  compileProgram,
+  getUniformLocations,
+  GlRenderTarget,
+  mat4Identity,
+  mat4Multiply,
+  PerspectiveCam,
+  projectWorldPoint,
+  type Vec3,
+} from '../gl.ts';
+import type { MurmurationUniforms } from '../shaders.ts';
+import { bakeLandscapeLut, LANDSCAPE_LUT_WIDTH } from './landscapeLut.ts';
+import { Y_WATER, Z_WATER_FAR, Z_WATER_NEAR } from './stageConstants.ts';
+import {
+  CLOUD_FRAGMENT_SHADER,
   SKY_FRAGMENT_SHADER,
   SKY_VERTEX_SHADER,
   WATER_FRAGMENT_SHADER,
@@ -13,22 +24,103 @@ import { getStageTheme, type StageThemePalette } from './stageThemes.ts';
 import { ForegroundFoliage } from './foregroundFoliage.ts';
 import { WakeTracker } from './wakeTracker.ts';
 
-const BIAS_MATRIX = new THREE.Matrix4().set(
-  0.5, 0.0, 0.0, 0.5,
-  0.0, 0.5, 0.0, 0.5,
-  0.0, 0.0, 0.5, 0.5,
-  0.0, 0.0, 0.0, 1.0,
-);
+// Column-major bias matrix mapping NDC [-1, 1] -> UV [0, 1]
+const BIAS_MATRIX = new Float32Array([
+  0.5, 0.0, 0.0, 0.0,
+  0.0, 0.5, 0.0, 0.0,
+  0.0, 0.0, 0.5, 0.0,
+  0.5, 0.5, 0.5, 1.0,
+]);
 
 const WATER_WIDTH = 900.0; // Covers ultrawide 32:9 frustums cleanly
 
+const SKY_VERT_PREFIX = `precision highp float;
+attribute vec3 position;
+attribute vec2 uv;
+`;
+const SKY_FRAG_PREFIX = `precision highp float;
+`;
+
+const WATER_VERT_PREFIX = `precision highp float;
+attribute vec3 position;
+attribute vec2 uv;
+uniform mat4 modelMatrix;
+uniform mat4 viewMatrix;
+uniform mat4 projectionMatrix;
+`;
+const WATER_FRAG_PREFIX = `precision highp float;
+uniform vec3 cameraPosition;
+`;
+
+const CLOUD_UNIFORMS = [
+  'uTime',
+  'uAspect',
+  'uSunX',
+  'uSunElevation',
+  'uCloudCoverage',
+  'uMistDensity',
+  'uLandscapeSeed',
+] as const;
+
+const SKY_UNIFORMS = [
+  'uCloudMap',
+  'uLandscapeLut',
+  'uTime',
+  'uAspect',
+  'uHorizonScreenY',
+  'uAudioEnergy',
+  'uBass',
+  'uSkyZenith',
+  'uSkyUpper',
+  'uSkyMid',
+  'uSkyHorizon',
+  'uSunGlow',
+  'uTreelineColor',
+  'uSunX',
+  'uSunElevation',
+  'uCloudCoverage',
+  'uMistDensity',
+  'uStarVisibility',
+  'uMoonPresence',
+  'uLandscapeSeed',
+] as const;
+
+const WATER_UNIFORMS = [
+  'modelMatrix',
+  'viewMatrix',
+  'projectionMatrix',
+  'cameraPosition',
+  'uTextureMatrix',
+  'uReflectionMap',
+  'uSkyMap',
+  'uTime',
+  'uAspect',
+  'uHorizonScreenY',
+  'uBass',
+  'uAudioEnergy',
+  'uSkyHorizon',
+  'uSunGlow',
+  'uWaterTint',
+  'uWaterDeep',
+  'uSunX',
+  'uSunElevation',
+  'uMistDensity',
+  'uMoonPresence',
+  'uWaterCalmness',
+  'uLandscapeSeed',
+  'uActiveWakeCount',
+  'uWakes',
+] as const;
+
 export function syncReflectionCamera(
-  mainCam: THREE.PerspectiveCamera,
-  reflCam: THREE.PerspectiveCamera,
+  mainCam: PerspectiveCam,
+  reflCam: PerspectiveCam,
   waterY = Y_WATER,
 ): void {
-  reflCam.position.set(mainCam.position.x, 2 * waterY - mainCam.position.y, mainCam.position.z);
-  reflCam.up.set(0, 1, 0);
+  reflCam.setPosition(mainCam.position.x, 2 * waterY - mainCam.position.y, mainCam.position.z);
+  reflCam.up.x = 0;
+  reflCam.up.y = 1;
+  reflCam.up.z = 0;
   reflCam.lookAt(0, 2 * waterY, 0);
   if (
     reflCam.aspect !== mainCam.aspect ||
@@ -40,149 +132,72 @@ export function syncReflectionCamera(
     reflCam.fov = mainCam.fov;
     reflCam.near = mainCam.near;
     reflCam.far = mainCam.far;
-    reflCam.updateProjectionMatrix();
+    reflCam.updateProjection();
   }
-  reflCam.updateMatrixWorld();
 }
 
 export function computeTextureMatrix(
-  reflCam: THREE.PerspectiveCamera,
-  outMatrix: THREE.Matrix4,
-): THREE.Matrix4 {
-  outMatrix.copy(BIAS_MATRIX);
-  outMatrix.multiply(reflCam.projectionMatrix);
-  outMatrix.multiply(reflCam.matrixWorldInverse);
+  reflCam: PerspectiveCam,
+  outMatrix: Float32Array,
+): Float32Array {
+  mat4Multiply(BIAS_MATRIX, reflCam.projectionMatrix, outMatrix);
+  mat4Multiply(outMatrix, reflCam.viewMatrix, outMatrix);
   return outMatrix;
 }
 
 export function computeHorizonScreenY(
-  mainCam: THREE.PerspectiveCamera,
+  mainCam: PerspectiveCam,
   waterY: number,
   waterFarZ: number,
-  scratch: THREE.Vector3,
+  scratch: Vec3,
 ): number {
-  scratch.set(0, waterY, waterFarZ).project(mainCam);
+  projectWorldPoint(0, waterY, waterFarZ, mainCam.viewMatrix, mainCam.projectionMatrix, scratch);
   const screenY = scratch.y * 0.5 + 0.5;
   return Math.min(0.95, Math.max(0.05, screenY));
 }
 
 export class StageEnvironment {
-  private readonly skyScene: THREE.Scene;
-  private readonly skyCamera: THREE.OrthographicCamera;
-  private readonly skyGeometry: THREE.PlaneGeometry;
-  private readonly skyMaterial: THREE.ShaderMaterial;
-
-  private readonly waterScene: THREE.Scene;
-  private readonly waterGeometry: THREE.PlaneGeometry;
-  private readonly waterMaterial: THREE.ShaderMaterial;
-  private readonly foliage: ForegroundFoliage;
-
-  private readonly reflCamera: THREE.PerspectiveCamera;
-  private readonly textureMatrix = new THREE.Matrix4();
-  private readonly horizonScratch = new THREE.Vector3();
+  private readonly foliage = new ForegroundFoliage();
+  private readonly reflCamera = new PerspectiveCam(45, 16 / 9, 0.5, 600);
+  private readonly textureMatrix = mat4Identity();
+  private readonly waterModelMatrix = mat4Identity();
+  private readonly horizonScratch: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly wakeTracker = new WakeTracker();
-  private readonly wakeUniforms: THREE.Vector4[];
+  private readonly landscapeData = new Float32Array(LANDSCAPE_LUT_WIDTH * 4);
 
-  private reflectionTarget: THREE.WebGLRenderTarget | null = null;
+  private gl: WebGL2RenderingContext | null = null;
+  private reflectionTarget: GlRenderTarget | null = null;
+  private skyTarget: GlRenderTarget | null = null;
+  private cloudTarget: GlRenderTarget | null = null;
+  private landscapeTex: WebGLTexture | null = null;
+
+  private cloudProgram: WebGLProgram | null = null;
+  private cloudLocs: Record<string, WebGLUniformLocation | null> = {};
+  private cloudVao: WebGLVertexArrayObject | null = null;
+
+  private skyProgram: WebGLProgram | null = null;
+  private skyLocs: Record<string, WebGLUniformLocation | null> = {};
+  private skyVao: WebGLVertexArrayObject | null = null;
+  private skyBuf: WebGLBuffer | null = null;
+
+  private waterProgram: WebGLProgram | null = null;
+  private waterLocs: Record<string, WebGLUniformLocation | null> = {};
+  private waterVao: WebGLVertexArrayObject | null = null;
+  private waterBuf: WebGLBuffer | null = null;
+
   private active = false;
   private theme: StageThemePalette = getStageTheme('dusk-marsh');
-  private rtWidth = 1;
-  private rtHeight = 1;
+  private desiredWidth = 1;
+  private desiredHeight = 1;
+  private landscapeDirty = true;
+  private lastLandscapeAspect = -1;
+  private cloudDirty = true;
+  private cloudFrameCounter = 0;
 
   constructor() {
-    this.wakeUniforms = Array.from(
-      { length: MAX_WAKES },
-      () => new THREE.Vector4(0, 0, 99.0, 0),
-    );
-
-    // 1. Sky backdrop (fullscreen quad)
-    this.skyScene = new THREE.Scene();
-    this.skyCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    this.skyGeometry = new THREE.PlaneGeometry(2, 2);
-    this.skyMaterial = new THREE.ShaderMaterial({
-      vertexShader: SKY_VERTEX_SHADER,
-      fragmentShader: SKY_FRAGMENT_SHADER,
-      depthWrite: false,
-      depthTest: false,
-      uniforms: {
-        uTime: { value: 0 },
-        uAspect: { value: 16 / 9 },
-        uHorizonScreenY: { value: 0.41 },
-        uAudioEnergy: { value: 0 },
-        uBass: { value: 0 },
-        uSkyZenith: { value: new THREE.Color() },
-        uSkyUpper: { value: new THREE.Color() },
-        uSkyMid: { value: new THREE.Color() },
-        uSkyHorizon: { value: new THREE.Color() },
-        uSunGlow: { value: new THREE.Color() },
-        uTreelineColor: { value: new THREE.Color() },
-        uTreelineHeight: { value: 0.068 },
-        uTreelineDensity: { value: 1.0 },
-        uSunX: { value: 0.52 },
-        uSunElevation: { value: 0.042 },
-        uCloudCoverage: { value: 0.56 },
-        uMistDensity: { value: 0.72 },
-        uMountainHeight: { value: 0.24 },
-        uTreeStyle: { value: 0.12 },
-        uStarVisibility: { value: 0.18 },
-        uMoonPresence: { value: 0.0 },
-        uLandscapeSeed: { value: 1.37 },
-      },
-    });
-    const skyMesh = new THREE.Mesh(this.skyGeometry, this.skyMaterial);
-    skyMesh.frustumCulled = false;
-    this.skyScene.add(skyMesh);
-
-    // 2. Horizontal reflective water plane at y = Y_WATER
-    this.waterScene = new THREE.Scene();
-    const waterDepth = Z_WATER_NEAR - Z_WATER_FAR;
-    this.waterGeometry = new THREE.PlaneGeometry(WATER_WIDTH, waterDepth, 1, 1);
-    this.waterGeometry.rotateX(-Math.PI / 2);
-    this.waterMaterial = new THREE.ShaderMaterial({
-      vertexShader: WATER_VERTEX_SHADER,
-      fragmentShader: WATER_FRAGMENT_SHADER,
-      transparent: false,
-      depthWrite: true,
-      depthTest: true,
-      uniforms: {
-        uTextureMatrix: { value: this.textureMatrix },
-        uReflectionMap: { value: null },
-        uTime: { value: 0 },
-        uAspect: { value: 16 / 9 },
-        uHorizonScreenY: { value: 0.41 },
-        uBass: { value: 0 },
-        uAudioEnergy: { value: 0 },
-        uSkyZenith: { value: new THREE.Color() },
-        uSkyUpper: { value: new THREE.Color() },
-        uSkyMid: { value: new THREE.Color() },
-        uSkyHorizon: { value: new THREE.Color() },
-        uSunGlow: { value: new THREE.Color() },
-        uWaterTint: { value: new THREE.Color() },
-        uWaterDeep: { value: new THREE.Color() },
-        uTreelineColor: { value: new THREE.Color() },
-        uTreelineHeight: { value: 0.068 },
-        uTreelineDensity: { value: 1.0 },
-        uSunX: { value: 0.52 },
-        uSunElevation: { value: 0.042 },
-        uCloudCoverage: { value: 0.56 },
-        uMistDensity: { value: 0.72 },
-        uMountainHeight: { value: 0.24 },
-        uTreeStyle: { value: 0.12 },
-        uStarVisibility: { value: 0.18 },
-        uMoonPresence: { value: 0.0 },
-        uWaterCalmness: { value: 0.62 },
-        uLandscapeSeed: { value: 1.37 },
-        uWakes: { value: this.wakeUniforms },
-      },
-    });
-    const waterMesh = new THREE.Mesh(this.waterGeometry, this.waterMaterial);
-    waterMesh.position.set(0, Y_WATER, (Z_WATER_NEAR + Z_WATER_FAR) * 0.5);
-    waterMesh.frustumCulled = false;
-    this.waterScene.add(waterMesh);
-
-    this.foliage = new ForegroundFoliage();
-    this.reflCamera = new THREE.PerspectiveCamera(45, 16 / 9, 0.5, 600);
-    this.applyThemeUniforms(this.theme);
+    this.waterModelMatrix[13] = Y_WATER;
+    this.waterModelMatrix[14] = (Z_WATER_NEAR + Z_WATER_FAR) * 0.5;
+    this.foliage.applyTheme(this.theme);
   }
 
   public isActive(): boolean {
@@ -191,17 +206,19 @@ export class StageEnvironment {
 
   public activate(width: number, height: number): void {
     this.active = true;
-    this.ensureRenderTarget(width, height);
+    this.desiredWidth = Math.max(1, width);
+    this.desiredHeight = Math.max(1, height);
+    this.landscapeDirty = true;
+    this.cloudDirty = true;
+    if (this.gl) {
+      this.ensureRenderTargets(this.gl, this.desiredWidth, this.desiredHeight, 0.4);
+    }
   }
 
   public deactivate(): void {
     this.active = false;
     this.wakeTracker.reset();
-    if (this.reflectionTarget) {
-      this.reflectionTarget.dispose();
-      this.reflectionTarget = null;
-      this.waterMaterial.uniforms.uReflectionMap.value = null;
-    }
+    this.disposeGlResources();
   }
 
   public setTheme(themeId: StageTheme): void {
@@ -211,7 +228,9 @@ export class StageEnvironment {
   /** Applies a resolved palette (built-in or a generated Random roll). */
   public setPalette(palette: StageThemePalette): void {
     this.theme = palette;
-    this.applyThemeUniforms(this.theme);
+    this.landscapeDirty = true;
+    this.cloudDirty = true;
+    this.foliage.applyTheme(palette);
   }
 
   public getTheme(): StageThemePalette {
@@ -219,89 +238,178 @@ export class StageEnvironment {
   }
 
   public resize(width: number, height: number): void {
-    if (!this.active) return;
-    this.ensureRenderTarget(width, height);
+    this.desiredWidth = Math.max(1, width);
+    this.desiredHeight = Math.max(1, height);
+    this.landscapeDirty = true;
+    this.cloudDirty = true;
+    if (!this.active || !this.gl) return;
+    this.ensureRenderTargets(this.gl, this.desiredWidth, this.desiredHeight, 0.4);
   }
 
-  private ensureRenderTarget(width: number, height: number): void {
+  private ensureRenderTargets(
+    gl: WebGL2RenderingContext,
+    width: number,
+    height: number,
+    horizonScreenY: number,
+  ): number {
     const rw = Math.max(1, Math.floor(width * 0.5));
     const rh = Math.max(1, Math.floor(height * 0.5));
-    if (this.reflectionTarget && this.rtWidth === rw && this.rtHeight === rh) {
-      return;
+    if (!this.reflectionTarget || this.reflectionTarget.width !== rw || this.reflectionTarget.height !== rh) {
+      this.reflectionTarget?.dispose(gl);
+      this.reflectionTarget = new GlRenderTarget(gl, rw, rh, true);
     }
-    if (this.reflectionTarget) {
-      this.reflectionTarget.dispose();
+
+    // 1px overlap below horizonScreenY guarantees zero seam at the water far edge
+    const horizonPx = Math.max(0, Math.min(height - 1, Math.floor(horizonScreenY * height) - 1));
+    const skyW = Math.max(1, width);
+    const skyH = Math.max(1, height - horizonPx);
+    if (!this.skyTarget || this.skyTarget.width !== skyW || this.skyTarget.height !== skyH) {
+      this.skyTarget?.dispose(gl);
+      this.skyTarget = new GlRenderTarget(gl, skyW, skyH, false);
     }
-    this.rtWidth = rw;
-    this.rtHeight = rh;
-    this.reflectionTarget = new THREE.WebGLRenderTarget(rw, rh, {
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      format: THREE.RGBAFormat,
-      depthBuffer: true,
-      stencilBuffer: false,
-    });
-    this.waterMaterial.uniforms.uReflectionMap.value = this.reflectionTarget.texture;
+
+    const cloudW = Math.max(128, Math.round(skyW * 0.25));
+    const cloudH = Math.max(64, Math.round(skyH * 0.25));
+    if (!this.cloudTarget || this.cloudTarget.width !== cloudW || this.cloudTarget.height !== cloudH) {
+      this.cloudTarget?.dispose(gl);
+      this.cloudTarget = new GlRenderTarget(gl, cloudW, cloudH, false);
+      this.cloudDirty = true;
+    }
+
+    return horizonPx;
   }
 
-  private applyThemeUniforms(p: StageThemePalette): void {
-    const s = this.skyMaterial.uniforms;
-    (s.uSkyZenith.value as THREE.Color).setRGB(p.skyZenith[0], p.skyZenith[1], p.skyZenith[2]);
-    (s.uSkyUpper.value as THREE.Color).setRGB(p.skyUpper[0], p.skyUpper[1], p.skyUpper[2]);
-    (s.uSkyMid.value as THREE.Color).setRGB(p.skyMid[0], p.skyMid[1], p.skyMid[2]);
-    (s.uSkyHorizon.value as THREE.Color).setRGB(p.skyHorizon[0], p.skyHorizon[1], p.skyHorizon[2]);
-    (s.uSunGlow.value as THREE.Color).setRGB(p.sunGlow[0], p.sunGlow[1], p.sunGlow[2]);
-    (s.uTreelineColor.value as THREE.Color).setRGB(
-      p.treelineColor[0],
-      p.treelineColor[1],
-      p.treelineColor[2],
+  private ensureLandscapeLut(gl: WebGL2RenderingContext, aspect: number): void {
+    if (!this.landscapeTex) return;
+    if (!this.landscapeDirty && Math.abs(aspect - this.lastLandscapeAspect) <= 1e-4) {
+      return;
+    }
+    bakeLandscapeLut(this.theme, aspect, this.landscapeData, LANDSCAPE_LUT_WIDTH);
+    gl.bindTexture(gl.TEXTURE_2D, this.landscapeTex);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA16F,
+      LANDSCAPE_LUT_WIDTH,
+      1,
+      0,
+      gl.RGBA,
+      gl.FLOAT,
+      this.landscapeData,
     );
-    s.uTreelineHeight.value = p.treelineHeight;
-    s.uTreelineDensity.value = p.treelineDensity;
-    s.uSunX.value = p.sunX;
-    s.uSunElevation.value = p.sunElevation;
-    s.uCloudCoverage.value = p.cloudCoverage;
-    s.uMistDensity.value = p.mistDensity;
-    s.uMountainHeight.value = p.mountainHeight;
-    s.uTreeStyle.value = p.treeStyle;
-    s.uStarVisibility.value = p.starVisibility;
-    s.uMoonPresence.value = p.moonPresence;
-    s.uLandscapeSeed.value = p.landscapeSeed;
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    this.landscapeDirty = false;
+    this.lastLandscapeAspect = aspect;
+  }
 
-    const w = this.waterMaterial.uniforms;
-    (w.uSkyZenith.value as THREE.Color).setRGB(p.skyZenith[0], p.skyZenith[1], p.skyZenith[2]);
-    (w.uSkyUpper.value as THREE.Color).setRGB(p.skyUpper[0], p.skyUpper[1], p.skyUpper[2]);
-    (w.uSkyMid.value as THREE.Color).setRGB(p.skyMid[0], p.skyMid[1], p.skyMid[2]);
-    (w.uSkyHorizon.value as THREE.Color).setRGB(p.skyHorizon[0], p.skyHorizon[1], p.skyHorizon[2]);
-    (w.uSunGlow.value as THREE.Color).setRGB(p.sunGlow[0], p.sunGlow[1], p.sunGlow[2]);
-    (w.uWaterTint.value as THREE.Color).setRGB(p.waterTint[0], p.waterTint[1], p.waterTint[2]);
-    (w.uWaterDeep.value as THREE.Color).setRGB(p.waterDeep[0], p.waterDeep[1], p.waterDeep[2]);
-    (w.uTreelineColor.value as THREE.Color).setRGB(
-      p.treelineColor[0],
-      p.treelineColor[1],
-      p.treelineColor[2],
+  private ensureGl(gl: WebGL2RenderingContext): void {
+    if (this.skyProgram && this.gl === gl) return;
+    this.gl = gl;
+
+    // Shared fullscreen quad buffer (pos.xyz, uv.xy) for Cloud & Sky passes
+    const skyVerts = new Float32Array([
+      -1, -1, 0, 0, 0,
+       1, -1, 0, 1, 0,
+      -1,  1, 0, 0, 1,
+       1,  1, 0, 1, 1,
+    ]);
+    this.skyBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.skyBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, skyVerts, gl.STATIC_DRAW);
+
+    const bindQuadVao = (program: WebGLProgram): WebGLVertexArrayObject | null => {
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.skyBuf);
+      const posLoc = gl.getAttribLocation(program, 'position');
+      if (posLoc >= 0) {
+        gl.enableVertexAttribArray(posLoc);
+        gl.vertexAttribPointer(posLoc, 3, gl.FLOAT, false, 20, 0);
+      }
+      const uvLoc = gl.getAttribLocation(program, 'uv');
+      if (uvLoc >= 0) {
+        gl.enableVertexAttribArray(uvLoc);
+        gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 20, 12);
+      }
+      return vao;
+    };
+
+    // 1a. Quarter-res Cloud & Horizon Mist program
+    this.cloudProgram = compileProgram(
+      gl,
+      SKY_VERTEX_SHADER,
+      CLOUD_FRAGMENT_SHADER,
+      SKY_VERT_PREFIX,
+      SKY_FRAG_PREFIX,
     );
-    w.uTreelineHeight.value = p.treelineHeight;
-    w.uTreelineDensity.value = p.treelineDensity;
-    w.uSunX.value = p.sunX;
-    w.uSunElevation.value = p.sunElevation;
-    w.uCloudCoverage.value = p.cloudCoverage;
-    w.uMistDensity.value = p.mistDensity;
-    w.uMountainHeight.value = p.mountainHeight;
-    w.uTreeStyle.value = p.treeStyle;
-    w.uStarVisibility.value = p.starVisibility;
-    w.uMoonPresence.value = p.moonPresence;
-    w.uWaterCalmness.value = p.waterCalmness;
-    w.uLandscapeSeed.value = p.landscapeSeed;
+    this.cloudLocs = getUniformLocations(gl, this.cloudProgram, CLOUD_UNIFORMS);
+    this.cloudVao = bindQuadVao(this.cloudProgram);
 
-    this.foliage.applyTheme(p);
+    // 1b. Sky-band program
+    this.skyProgram = compileProgram(
+      gl,
+      SKY_VERTEX_SHADER,
+      SKY_FRAGMENT_SHADER,
+      SKY_VERT_PREFIX,
+      SKY_FRAG_PREFIX,
+    );
+    this.skyLocs = getUniformLocations(gl, this.skyProgram, SKY_UNIFORMS);
+    this.skyVao = bindQuadVao(this.skyProgram);
+
+    // 1c. Pre-baked 1D landscape height LUT (2048 x 1 RGBA16F)
+    this.landscapeTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.landscapeTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    this.landscapeDirty = true;
+    this.cloudDirty = true;
+
+    // 2. Water horizontal plane rotated -PI/2 around X (matches PlaneGeometry.rotateX(-PI/2))
+    this.waterProgram = compileProgram(
+      gl,
+      WATER_VERTEX_SHADER,
+      WATER_FRAGMENT_SHADER,
+      WATER_VERT_PREFIX,
+      WATER_FRAG_PREFIX,
+    );
+    this.waterLocs = getUniformLocations(gl, this.waterProgram, WATER_UNIFORMS);
+
+    const halfW = WATER_WIDTH * 0.5;
+    const halfD = (Z_WATER_NEAR - Z_WATER_FAR) * 0.5;
+    const waterVerts = new Float32Array([
+      -halfW, 0,  halfD, 0, 0,
+       halfW, 0,  halfD, 1, 0,
+      -halfW, 0, -halfD, 0, 1,
+       halfW, 0, -halfD, 1, 1,
+    ]);
+    this.waterVao = gl.createVertexArray();
+    gl.bindVertexArray(this.waterVao);
+    this.waterBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.waterBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, waterVerts, gl.STATIC_DRAW);
+    const wPos = gl.getAttribLocation(this.waterProgram, 'position');
+    if (wPos >= 0) {
+      gl.enableVertexAttribArray(wPos);
+      gl.vertexAttribPointer(wPos, 3, gl.FLOAT, false, 20, 0);
+    }
+    const wUv = gl.getAttribLocation(this.waterProgram, 'uv');
+    if (wUv >= 0) {
+      gl.enableVertexAttribArray(wUv);
+      gl.vertexAttribPointer(wUv, 2, gl.FLOAT, false, 20, 12);
+    }
+    gl.bindVertexArray(null);
   }
 
   public renderStage(
-    renderer: THREE.WebGLRenderer,
-    mainCam: THREE.PerspectiveCamera,
-    flockScene: THREE.Scene,
-    flockMesh: THREE.InstancedMesh,
+    gl: WebGL2RenderingContext,
+    viewportW: number,
+    viewportH: number,
+    mainCam: PerspectiveCam,
+    drawFlock: (cam: PerspectiveCam, forceCompact?: boolean) => void,
+    activeCount: number,
     flockUniforms: MurmurationUniforms,
     sim: FlockSimulation,
     audio: AudioFrame,
@@ -309,97 +417,219 @@ export class StageEnvironment {
     elapsedSec: number,
     stepWakes: boolean,
   ): void {
-    if (!this.reflectionTarget) {
-      const size = renderer.getSize(new THREE.Vector2());
-      this.ensureRenderTarget(size.x, size.y);
-    }
+    this.ensureGl(gl);
 
-    mainCam.updateMatrixWorld();
     const horizonScreenY = computeHorizonScreenY(mainCam, Y_WATER, Z_WATER_FAR, this.horizonScratch);
+    const horizonPx = this.ensureRenderTargets(gl, viewportW, viewportH, horizonScreenY);
+    this.ensureLandscapeLut(gl, mainCam.aspect);
+
     const bass = audio.isSilent ? 0 : audio.bass;
     const energy = audio.isSilent ? 0 : audio.energy;
 
-    // Update sky uniforms
-    const s = this.skyMaterial.uniforms;
-    s.uTime.value = elapsedSec;
-    s.uAspect.value = mainCam.aspect;
-    s.uHorizonScreenY.value = horizonScreenY;
-    s.uAudioEnergy.value = energy;
-    s.uBass.value = bass;
-
-    // Update wakes (zero heap allocations; always advance/expire active wakes even when flock is faded out)
     if (stepWakes) {
-      this.wakeTracker.update(dt, sim.visibilityAlpha > 0.01 ? flockMesh.count : 0, sim.pos);
-    }
-    const wd = this.wakeTracker.data;
-    for (let i = 0; i < MAX_WAKES; i++) {
-      const o = i * 4;
-      this.wakeUniforms[i].set(wd[o], wd[o + 1], wd[o + 2], wd[o + 3]);
+      this.wakeTracker.update(dt, sim.visibilityAlpha > 0.01 ? activeCount : 0, sim.pos);
     }
 
-    // Update mirrored reflection camera & projective texture matrix
     syncReflectionCamera(mainCam, this.reflCamera, Y_WATER);
     computeTextureMatrix(this.reflCamera, this.textureMatrix);
 
-    // Update water uniforms
-    const w = this.waterMaterial.uniforms;
-    w.uTime.value = elapsedSec;
-    w.uAspect.value = mainCam.aspect;
-    w.uHorizonScreenY.value = horizonScreenY;
-    w.uBass.value = bass;
-    w.uAudioEnergy.value = energy;
-
-    // Update foreground reeds & dusk air motes
     this.foliage.update(elapsedSec, mainCam.aspect, bass, energy);
 
-    // Update starling dusk rim-tint uniform
-    const rim = this.theme.starlingRimTint;
-    (flockUniforms.uStageTint.value as THREE.Color).setRGB(rim[0], rim[1], rim[2]);
+    const p = this.theme;
+    const rim = p.starlingRimTint;
+    flockUniforms.uStageTint.value[0] = rim[0];
+    flockUniforms.uStageTint.value[1] = rim[1];
+    flockUniforms.uStageTint.value[2] = rim[2];
     flockUniforms.uStageTintStrength.value = 0.28;
 
-    const showFlock = flockMesh.count > 0 && sim.visibilityAlpha > 0.001;
-    flockMesh.visible = showFlock;
+    const showFlock = activeCount > 0 && sim.visibilityAlpha > 0.001;
+    const reflRt = this.reflectionTarget!;
+    const skyRt = this.skyTarget!;
+    const cloudRt = this.cloudTarget!;
 
-    const prevAutoClear = renderer.autoClear;
-    renderer.autoClear = false;
-
-    // Pass 1: Planar bird reflection into half-res transparent render target
-    renderer.setRenderTarget(this.reflectionTarget);
-    renderer.setClearColor(0x000000, 0);
-    renderer.clear(true, true, false);
+    // Pass 1: Planar bird reflection into half-res transparent render target (always compact mesh)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, reflRt.fbo);
+    gl.viewport(0, 0, reflRt.width, reflRt.height);
+    gl.depthMask(true);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     if (showFlock) {
       flockUniforms.uClipWaterY.value = Y_WATER;
-      renderer.render(flockScene, this.reflCamera);
+      drawFlock(this.reflCamera, true);
       flockUniforms.uClipWaterY.value = -9999.0;
     }
 
-    // Pass 2: Main framebuffer opaque clear + Sky & Distant Treeline
-    renderer.setRenderTarget(null);
-    renderer.setClearColor(0x000000, 1);
-    renderer.clear(true, true, false);
-    renderer.render(this.skyScene, this.skyCamera);
+    // Pass 2a: Quarter-res Cloud & Horizon Mist FBO (updated at 30 Hz or on theme/resize/static)
+    const shouldUpdateClouds = this.cloudDirty || !stepWakes || (this.cloudFrameCounter & 1) === 0;
+    if (stepWakes) {
+      this.cloudFrameCounter = (this.cloudFrameCounter + 1) | 0;
+    }
+    gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.disable(gl.CULL_FACE);
 
-    // Pass 3: Reflective Water Surface, Wakes & Marsh Shoreline/Reeds
-    renderer.render(this.waterScene, mainCam);
+    if (shouldUpdateClouds) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, cloudRt.fbo);
+      gl.viewport(0, 0, cloudRt.width, cloudRt.height);
+      gl.useProgram(this.cloudProgram);
+      const cl = this.cloudLocs;
+      gl.uniform1f(cl.uTime, elapsedSec);
+      gl.uniform1f(cl.uAspect, mainCam.aspect);
+      gl.uniform1f(cl.uSunX, p.sunX);
+      gl.uniform1f(cl.uSunElevation, p.sunElevation);
+      gl.uniform1f(cl.uCloudCoverage, p.cloudCoverage);
+      gl.uniform1f(cl.uMistDensity, p.mistDensity);
+      gl.uniform1f(cl.uLandscapeSeed, p.landscapeSeed);
+      gl.bindVertexArray(this.cloudVao);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      this.cloudDirty = false;
+    }
+
+    // Pass 2b: Sky & Distant Landscape into sky-band FBO (zero below-horizon pixels shaded)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, skyRt.fbo);
+    gl.viewport(0, 0, skyRt.width, skyRt.height);
+    gl.useProgram(this.skyProgram);
+    const sl = this.skyLocs;
+    gl.uniform1f(sl.uTime, elapsedSec);
+    gl.uniform1f(sl.uAspect, mainCam.aspect);
+    gl.uniform1f(sl.uHorizonScreenY, horizonScreenY);
+    gl.uniform1f(sl.uAudioEnergy, energy);
+    gl.uniform1f(sl.uBass, bass);
+    gl.uniform3f(sl.uSkyZenith, p.skyZenith[0], p.skyZenith[1], p.skyZenith[2]);
+    gl.uniform3f(sl.uSkyUpper, p.skyUpper[0], p.skyUpper[1], p.skyUpper[2]);
+    gl.uniform3f(sl.uSkyMid, p.skyMid[0], p.skyMid[1], p.skyMid[2]);
+    gl.uniform3f(sl.uSkyHorizon, p.skyHorizon[0], p.skyHorizon[1], p.skyHorizon[2]);
+    gl.uniform3f(sl.uSunGlow, p.sunGlow[0], p.sunGlow[1], p.sunGlow[2]);
+    gl.uniform3f(sl.uTreelineColor, p.treelineColor[0], p.treelineColor[1], p.treelineColor[2]);
+    gl.uniform1f(sl.uSunX, p.sunX);
+    gl.uniform1f(sl.uSunElevation, p.sunElevation);
+    gl.uniform1f(sl.uCloudCoverage, p.cloudCoverage);
+    gl.uniform1f(sl.uMistDensity, p.mistDensity);
+    gl.uniform1f(sl.uStarVisibility, p.starVisibility);
+    gl.uniform1f(sl.uMoonPresence, p.moonPresence);
+    gl.uniform1f(sl.uLandscapeSeed, p.landscapeSeed);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, cloudRt.texture);
+    gl.uniform1i(sl.uCloudMap, 0);
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.landscapeTex);
+    gl.uniform1i(sl.uLandscapeLut, 1);
+
+    gl.bindVertexArray(this.skyVao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    // Clear main framebuffer depth (and color), then hardware-blit sky band to top [horizonPx, viewportH]
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, viewportW, viewportH);
+    gl.depthMask(true);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, skyRt.fbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    gl.blitFramebuffer(
+      0,
+      0,
+      skyRt.width,
+      skyRt.height,
+      0,
+      horizonPx,
+      viewportW,
+      viewportH,
+      gl.COLOR_BUFFER_BIT,
+      gl.NEAREST,
+    );
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    // Pass 3: Reflective Water Surface (samples skyRt directly, analytic wave gradients)
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.useProgram(this.waterProgram);
+    const wl = this.waterLocs;
+    gl.uniformMatrix4fv(wl.modelMatrix, false, this.waterModelMatrix);
+    gl.uniformMatrix4fv(wl.viewMatrix, false, mainCam.viewMatrix);
+    gl.uniformMatrix4fv(wl.projectionMatrix, false, mainCam.projectionMatrix);
+    gl.uniform3f(wl.cameraPosition, mainCam.position.x, mainCam.position.y, mainCam.position.z);
+    gl.uniformMatrix4fv(wl.uTextureMatrix, false, this.textureMatrix);
+    gl.uniform1f(wl.uTime, elapsedSec);
+    gl.uniform1f(wl.uAspect, mainCam.aspect);
+    gl.uniform1f(wl.uHorizonScreenY, horizonScreenY);
+    gl.uniform1f(wl.uBass, bass);
+    gl.uniform1f(wl.uAudioEnergy, energy);
+    gl.uniform3f(wl.uSkyHorizon, p.skyHorizon[0], p.skyHorizon[1], p.skyHorizon[2]);
+    gl.uniform3f(wl.uSunGlow, p.sunGlow[0], p.sunGlow[1], p.sunGlow[2]);
+    gl.uniform3f(wl.uWaterTint, p.waterTint[0], p.waterTint[1], p.waterTint[2]);
+    gl.uniform3f(wl.uWaterDeep, p.waterDeep[0], p.waterDeep[1], p.waterDeep[2]);
+    gl.uniform1f(wl.uSunX, p.sunX);
+    gl.uniform1f(wl.uSunElevation, p.sunElevation);
+    gl.uniform1f(wl.uMistDensity, p.mistDensity);
+    gl.uniform1f(wl.uMoonPresence, p.moonPresence);
+    gl.uniform1f(wl.uWaterCalmness, p.waterCalmness);
+    gl.uniform1f(wl.uLandscapeSeed, p.landscapeSeed);
+    gl.uniform1i(wl.uActiveWakeCount, this.wakeTracker.activeCount);
+    gl.uniform4fv(wl.uWakes, this.wakeTracker.data);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, reflRt.texture);
+    gl.uniform1i(wl.uReflectionMap, 0);
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, skyRt.texture);
+    gl.uniform1i(wl.uSkyMap, 1);
+
+    gl.bindVertexArray(this.waterVao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
     // Pass 4: Main 3D Flock on top
     if (showFlock) {
-      renderer.render(flockScene, mainCam);
+      drawFlock(mainCam, false);
     }
 
     // Pass 5: Foreground 3D botanical reed/cattail silhouettes & dusk motes
-    renderer.render(this.foliage.scene, this.foliage.camera);
+    this.foliage.render(gl);
 
-    renderer.autoClear = prevAutoClear;
-    flockMesh.visible = true;
+    gl.bindVertexArray(null);
+  }
+
+  private disposeGlResources(): void {
+    const gl = this.gl;
+    if (gl) {
+      this.reflectionTarget?.dispose(gl);
+      this.skyTarget?.dispose(gl);
+      this.cloudTarget?.dispose(gl);
+      if (this.landscapeTex) gl.deleteTexture(this.landscapeTex);
+      if (this.cloudProgram) gl.deleteProgram(this.cloudProgram);
+      if (this.cloudVao) gl.deleteVertexArray(this.cloudVao);
+      if (this.skyProgram) gl.deleteProgram(this.skyProgram);
+      if (this.skyVao) gl.deleteVertexArray(this.skyVao);
+      if (this.skyBuf) gl.deleteBuffer(this.skyBuf);
+      if (this.waterProgram) gl.deleteProgram(this.waterProgram);
+      if (this.waterVao) gl.deleteVertexArray(this.waterVao);
+      if (this.waterBuf) gl.deleteBuffer(this.waterBuf);
+    }
+    this.reflectionTarget = null;
+    this.skyTarget = null;
+    this.cloudTarget = null;
+    this.landscapeTex = null;
+    this.cloudProgram = null;
+    this.cloudVao = null;
+    this.skyProgram = null;
+    this.waterProgram = null;
+    this.skyVao = null;
+    this.waterVao = null;
+    this.skyBuf = null;
+    this.waterBuf = null;
+    this.gl = null;
+    this.landscapeDirty = true;
+    this.lastLandscapeAspect = -1;
+    this.cloudDirty = true;
+    this.foliage.dispose();
   }
 
   public dispose(): void {
     this.deactivate();
-    this.skyGeometry.dispose();
-    this.skyMaterial.dispose();
-    this.waterGeometry.dispose();
-    this.waterMaterial.dispose();
-    this.foliage.dispose();
   }
 }
